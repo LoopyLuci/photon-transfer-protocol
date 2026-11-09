@@ -2,7 +2,7 @@ use anyhow::{ensure, Result};
 
 use prism_core::cli::EncodeKineticArgs;
 
-use super::{encode_input, manifest_for, write_manifest, write_packet};
+use super::{encode_input, manifest_for, session_config, write_manifest, write_packet};
 
 /// Encodes `args.input` into packets spread across `args.faces` directories.
 ///
@@ -10,8 +10,14 @@ use super::{encode_input, manifest_for, write_manifest, write_packet};
 /// carries an interleaved share of the same fountain stream.
 pub fn run(args: EncodeKineticArgs) -> Result<()> {
     ensure!(args.faces > 0, "--faces must be at least 1");
-    let alphabet = args.alphabet.into();
-    let (data, packets) = encode_input(&args.input, args.symbol_bytes, args.overhead, alphabet)?;
+    let config = session_config(
+        args.symbol_bytes,
+        args.overhead,
+        args.alphabet.into(),
+        args.no_compress,
+        args.key_file.as_deref(),
+    )?;
+    let (data, packets) = encode_input(&args.input, &config)?;
 
     let faces = args.faces as usize;
     for (i, packet) in packets.iter().enumerate() {
@@ -20,14 +26,7 @@ pub fn run(args: EncodeKineticArgs) -> Result<()> {
         write_packet(&face_dir.join(name), packet)?;
     }
 
-    let manifest = manifest_for(
-        &args.input,
-        &data,
-        args.symbol_bytes,
-        args.overhead,
-        alphabet,
-        packets.len(),
-    );
+    let manifest = manifest_for(&args.input, &data, &config, packets.len());
     write_manifest(&args.output, &manifest)?;
 
     println!(

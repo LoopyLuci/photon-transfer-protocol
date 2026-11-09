@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::fs;
 
 use prism_core::cli::InspectArgs;
-use prism_core::codec::packet::parse_packet;
+use prism_core::codec::packet::{parse_packet, FLAG_COMPRESSED, FLAG_ENCRYPTED};
 
 /// Prints the header of a packet file.
 pub fn run(args: InspectArgs) -> Result<()> {
@@ -12,8 +12,10 @@ pub fn run(args: InspectArgs) -> Result<()> {
     println!("seq: {}", header.seq);
     println!("k: {}", header.k);
     println!("symbol_bytes: {}", header.symbol_bytes);
-    println!("file_len: {}", header.file_len);
-    println!("sha256: {}", hex::encode(header.file_sha256));
+    println!("body_len: {}", header.body_len);
+    println!("body_sha256: {}", hex::encode(header.body_sha256));
+    println!("compressed: {}", header.flags & FLAG_COMPRESSED != 0);
+    println!("encrypted: {}", header.flags & FLAG_ENCRYPTED != 0);
     println!("payload_bytes: {}", payload.len());
     Ok(())
 }

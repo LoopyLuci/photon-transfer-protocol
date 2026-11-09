@@ -1,6 +1,7 @@
 //! Session configuration for the PRISM codec.
 
 use crate::codec::alphabet_mode::AlphabetMode;
+use crate::codec::transform::EncryptionKey;
 use serde::Serialize;
 
 /// Parameters shared by the encoder and decoder of one transfer.
@@ -14,6 +15,11 @@ pub struct SessionConfig {
     pub symbol_bytes: usize,
     /// Ratio of emitted packets to source symbols. Must be at least 1.0.
     pub target_overhead: f32,
+    /// Compress the file with zstd before fountain coding.
+    pub compress: bool,
+    /// Encrypt the (compressed) file with AES-256-GCM. Never serialised.
+    #[serde(skip)]
+    pub encryption_key: Option<EncryptionKey>,
 }
 
 impl Default for SessionConfig {
@@ -23,6 +29,8 @@ impl Default for SessionConfig {
             alphabet_mode: AlphabetMode::Dense64,
             symbol_bytes: 7_500,
             target_overhead: 1.30,
+            compress: true,
+            encryption_key: None,
         }
     }
 }

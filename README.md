@@ -89,8 +89,14 @@ cargo test --release
 The CLI binary is `prism`. Every error exits with status 1.
 
 ```bash
-# Encode a file into packet files plus manifest.json
+# Encode a file into packet files plus manifest.json (zstd on by default)
 prism encode-static --input file.bin --output ./packets --symbol-bytes 7500 --overhead 1.3
+
+# Encrypt with AES-256-GCM: the key file holds 64 hex characters
+prism encode-static --input file.bin --output ./packets --key-file ./key.hex
+
+# Reconstruct the file from every .bin under a directory
+prism decode --input ./packets --output restored.bin --key-file ./key.hex
 
 # Encode the same stream spread across faces (face-00/, face-01/, ...)
 prism encode-kinetic --input file.bin --output ./faces --faces 4
@@ -110,10 +116,11 @@ is not implemented yet, so the packets are not yet scannable by the Android app.
 | Area | State |
 |------|-------|
 | LT fountain codec, packet format, SHA-256 verification (Rust) | Implemented, with tests |
-| `prism` CLI: encode-static, encode-kinetic, inspect, self-test | Implemented |
+| `prism` CLI: encode-static, encode-kinetic, decode, inspect, self-test | Implemented |
+| zstd compression (on by default, `--no-compress` to disable) | Implemented |
+| AES-256-GCM encryption with a caller-supplied key (`--key-file`) | Implemented; key management is manual |
 | Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; not wire-compatible with the Rust packets |
 | RaptorQ | Not implemented (Kotlin adapter only) |
-| zstd compression, AES-256-GCM encryption | Not implemented |
 | CGG symbol rendering, QR fallback | Not implemented |
 | JNI bridge (`core/src/jni/codec.rs`) | Specification only; not compiled, Kotlin `external` calls will fail |
 | ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
@@ -132,7 +139,6 @@ cd android/app
 - **SHA-256 verification** — the reconstructed file is checked before it is returned
 - *Planned:* native decoder pool for 60 FPS capture
 - *Planned:* QR fallback when custom symbols fail to decode
-- *Planned:* AES-256-GCM encryption for sensitive transfers
 - *Planned:* cross-app JSON profile format shared with KotMoE and Agentic Workbench
 
 ## Contributing

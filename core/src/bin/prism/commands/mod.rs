@@ -1,12 +1,14 @@
 //! Subcommand implementations and the helpers they share.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+use prism_core::codec::transform::EncryptionKey;
 use prism_core::codec::{AlphabetMode, Encoder, SessionConfig};
 use serde::Serialize;
 
+pub mod decode;
 pub mod encode_kinetic;
 pub mod encode_static;
 pub mod inspect;
@@ -22,27 +24,53 @@ pub struct Manifest {
     pub symbol_bytes: usize,
     pub overhead: f32,
     pub alphabet: AlphabetMode,
+    pub compressed: bool,
+    pub encrypted: bool,
     pub packets: usize,
+}
+
+/// Builds a session config from command-line settings.
+pub fn session_config(
+    symbol_bytes: usize,
+    overhead: f32,
+    alphabet: AlphabetMode,
+    no_compress: bool,
+    key_file: Option<&Path>,
+) -> Result<SessionConfig> {
+    Ok(SessionConfig {
+        alphabet_mode: alphabet,
+        symbol_bytes,
+        target_overhead: overhead,
+        compress: !no_compress,
+        encryption_key: load_key(key_file)?,
+        ..Default::default()
+    })
+}
+
+/// Reads a 64-character hex AES-256 key from `path`, if one is given.
+pub fn load_key(path: Option<&Path>) -> Result<Option<EncryptionKey>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let text =
+        fs::read_to_string(path).with_context(|| format!("reading key file {}", path.display()))?;
+    let bytes = hex::decode(text.trim()).context("key file must contain hex")?;
+    ensure!(
+        bytes.len() == 32,
+        "key must be 32 bytes (64 hex characters)"
+    );
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&bytes);
+    Ok(Some(EncryptionKey(key)))
 }
 
 /// Reads `input` and encodes it into LT packets.
 ///
 /// Returns the raw file bytes alongside the packets so callers can hash them
 /// without reading the file twice.
-pub fn encode_input(
-    input: &Path,
-    symbol_bytes: usize,
-    overhead: f32,
-    alphabet: AlphabetMode,
-) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
+pub fn encode_input(input: &Path, config: &SessionConfig) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     let data = fs::read(input).with_context(|| format!("reading {}", input.display()))?;
-    let config = SessionConfig {
-        alphabet_mode: alphabet,
-        symbol_bytes,
-        target_overhead: overhead,
-        ..Default::default()
-    };
-    let mut encoder = Encoder::new(config).map_err(anyhow::Error::msg)?;
+    let mut encoder = Encoder::new(config.clone()).map_err(anyhow::Error::msg)?;
     let packets = encoder.encode(&data).map_err(anyhow::Error::msg)?;
     Ok((data, packets))
 }
@@ -64,25 +92,44 @@ pub fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
 }
 
 /// Builds the manifest describing one encoded input.
-pub fn manifest_for(
-    input: &Path,
-    data: &[u8],
-    symbol_bytes: usize,
-    overhead: f32,
-    alphabet: AlphabetMode,
-    packets: usize,
-) -> Manifest {
+pub fn manifest_for(input: &Path, data: &[u8], config: &SessionConfig, packets: usize) -> Manifest {
     Manifest {
-        format_version: 1,
+        format_version: 2,
         file_name: input
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
         size_bytes: data.len() as u64,
         sha256: prism_core::hash::sha256_hex(data),
-        symbol_bytes,
-        overhead,
-        alphabet,
+        symbol_bytes: config.symbol_bytes,
+        overhead: config.target_overhead,
+        alphabet: config.alphabet_mode,
+        compressed: config.compress,
+        encrypted: config.encryption_key.is_some(),
         packets,
     }
+}
+
+/// Lists every `.bin` file under `dir`, recursively, in sorted order.
+pub fn collect_packet_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    ensure!(dir.is_dir(), "{} is not a directory", dir.display());
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in
+            fs::read_dir(&current).with_context(|| format!("reading {}", current.display()))?
+        {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "bin") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    if found.is_empty() {
+        bail!("no .bin packet files found under {}", dir.display());
+    }
+    Ok(found)
 }

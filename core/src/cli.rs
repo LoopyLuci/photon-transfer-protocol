@@ -23,6 +23,8 @@ pub enum Command {
     EncodeStatic(EncodeStaticArgs),
     /// Encode a file into packet files grouped into faces (kinetic stream).
     EncodeKinetic(EncodeKineticArgs),
+    /// Reconstruct a file from a directory of packet files.
+    Decode(DecodeArgs),
     /// Print the header fields of one packet file.
     Inspect(InspectArgs),
     /// Encode and decode a small payload to check the codec works.
@@ -47,6 +49,12 @@ pub struct EncodeStaticArgs {
     /// Symbol alphabet recorded in the manifest.
     #[arg(long, value_enum, default_value_t = AlphabetArg::Dense64)]
     pub alphabet: AlphabetArg,
+    /// Skip zstd compression.
+    #[arg(long)]
+    pub no_compress: bool,
+    /// File holding a 64-character hex AES-256 key. Enables encryption.
+    #[arg(long)]
+    pub key_file: Option<PathBuf>,
 }
 
 /// Arguments for `encode-kinetic`.
@@ -70,6 +78,26 @@ pub struct EncodeKineticArgs {
     /// Symbol alphabet recorded in the manifest.
     #[arg(long, value_enum, default_value_t = AlphabetArg::Dense64)]
     pub alphabet: AlphabetArg,
+    /// Skip zstd compression.
+    #[arg(long)]
+    pub no_compress: bool,
+    /// File holding a 64-character hex AES-256 key. Enables encryption.
+    #[arg(long)]
+    pub key_file: Option<PathBuf>,
+}
+
+/// Arguments for `decode`.
+#[derive(Args, Debug)]
+pub struct DecodeArgs {
+    /// Directory to search recursively for `.bin` packet files.
+    #[arg(long)]
+    pub input: PathBuf,
+    /// File to write the reconstructed data to.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// File holding the 64-character hex AES-256 key, if the transfer is encrypted.
+    #[arg(long)]
+    pub key_file: Option<PathBuf>,
 }
 
 /// Arguments for `inspect`.

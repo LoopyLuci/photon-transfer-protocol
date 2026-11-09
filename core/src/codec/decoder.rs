@@ -1,17 +1,21 @@
-//! Fountain decoder: peels LT packets back into the original payload.
+//! Fountain decoder: peels LT packets back into the original file.
 
 use std::collections::HashSet;
 
 use crate::codec::lt;
-use crate::codec::packet;
+use crate::codec::packet::{self, FLAG_COMPRESSED, FLAG_ENCRYPTED, NONCE_LEN};
 use crate::codec::session_config::SessionConfig;
+use crate::codec::transform;
 use crate::hash;
 
-/// Transfer geometry, learned from the first packet.
+/// Transfer geometry and body description, learned from the first packet.
 struct Geometry {
     k: usize,
-    file_len: u64,
-    file_sha256: [u8; 32],
+    symbol_bytes: usize,
+    body_len: u64,
+    body_sha256: [u8; 32],
+    flags: u8,
+    nonce: [u8; NONCE_LEN],
     cdf: Vec<f64>,
 }
 
@@ -21,7 +25,7 @@ struct Equation {
     payload: Vec<u8>,
 }
 
-/// Recovers a payload from LT packets, in any order and with any losses.
+/// Recovers a file from LT packets, in any order and with any losses.
 pub struct Decoder {
     config: SessionConfig,
     geometry: Option<Geometry>,
@@ -32,11 +36,9 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Creates a decoder for the session described by `config`.
+    /// Creates a decoder. `config.encryption_key` must match the sender's key
+    /// for encrypted transfers. The symbol size comes from the packets.
     pub fn new(config: SessionConfig) -> Result<Self, String> {
-        if config.symbol_bytes == 0 {
-            return Err("symbol_bytes must be non-zero".to_string());
-        }
         Ok(Decoder {
             config,
             geometry: None,
@@ -47,29 +49,36 @@ impl Decoder {
         })
     }
 
-    /// Feeds one packet. Returns `true` once the whole payload is recoverable.
+    /// Feeds one packet. Returns `true` once the whole file is recoverable.
     /// Duplicate packets are accepted and ignored.
     pub fn ingest(&mut self, bytes: &[u8]) -> Result<bool, String> {
         let (header, payload) = packet::parse_packet(bytes)?;
-        if header.symbol_bytes as usize != self.config.symbol_bytes {
-            return Err(format!(
-                "packet symbol_bytes {} does not match session {}",
-                header.symbol_bytes, self.config.symbol_bytes
-            ));
-        }
         let k = header.k as usize;
+        let symbol_bytes = header.symbol_bytes as usize;
 
-        if self.geometry.is_none() {
-            self.geometry = Some(Geometry {
-                k,
-                file_len: header.file_len,
-                file_sha256: header.file_sha256,
-                cdf: lt::degree_cdf(k),
-            });
-            self.solved = vec![None; k];
-        } else if let Some(g) = &self.geometry {
-            if g.k != k || g.file_len != header.file_len || g.file_sha256 != header.file_sha256 {
-                return Err("packet belongs to a different transfer".to_string());
+        match &self.geometry {
+            None => {
+                self.geometry = Some(Geometry {
+                    k,
+                    symbol_bytes,
+                    body_len: header.body_len,
+                    body_sha256: header.body_sha256,
+                    flags: header.flags,
+                    nonce: header.nonce,
+                    cdf: lt::degree_cdf(k),
+                });
+                self.solved = vec![None; k];
+            }
+            Some(g) => {
+                let same = g.k == k
+                    && g.symbol_bytes == symbol_bytes
+                    && g.body_len == header.body_len
+                    && g.body_sha256 == header.body_sha256
+                    && g.flags == header.flags
+                    && g.nonce == header.nonce;
+                if !same {
+                    return Err("packet belongs to a different transfer".to_string());
+                }
             }
         }
 
@@ -88,10 +97,11 @@ impl Decoder {
         Ok(self.is_complete())
     }
 
-    /// Returns the reconstructed payload once every source symbol is known.
+    /// Returns the reconstructed file once every source symbol is known.
     ///
-    /// Returns `Ok(None)` while the transfer is incomplete, and an error if the
-    /// reconstructed bytes fail the SHA-256 check carried in the packets.
+    /// Returns `Ok(None)` while the transfer is incomplete. Returns an error if
+    /// the body fails its SHA-256 check, or if the body is encrypted and no
+    /// key was configured or the key is wrong.
     pub fn take_file(&self) -> Result<Option<Vec<u8>>, String> {
         let Some(g) = &self.geometry else {
             return Ok(None);
@@ -99,23 +109,35 @@ impl Decoder {
         if self.solved_count < g.k {
             return Ok(None);
         }
-        let mut out = Vec::new();
+        let mut body = Vec::with_capacity(g.k * g.symbol_bytes);
         for symbol in &self.solved {
             let Some(symbol) = symbol else {
                 return Ok(None);
             };
-            out.extend_from_slice(symbol);
+            body.extend_from_slice(symbol);
         }
-        let file_len = usize::try_from(g.file_len)
-            .map_err(|_| "file length exceeds address space".to_string())?;
-        if file_len > out.len() {
+        let body_len = usize::try_from(g.body_len)
+            .map_err(|_| "body length exceeds address space".to_string())?;
+        if body_len > body.len() {
             return Err("header declares more bytes than were transferred".to_string());
         }
-        out.truncate(file_len);
-        if hash::sha256(&out) != g.file_sha256 {
-            return Err("SHA-256 mismatch: reconstructed file is corrupt".to_string());
+        body.truncate(body_len);
+        if hash::sha256(&body) != g.body_sha256 {
+            return Err("SHA-256 mismatch: reconstructed data is corrupt".to_string());
         }
-        Ok(Some(out))
+
+        if g.flags & FLAG_ENCRYPTED != 0 {
+            let key = self
+                .config
+                .encryption_key
+                .as_ref()
+                .ok_or_else(|| "transfer is encrypted but no key was provided".to_string())?;
+            body = transform::decrypt(key, &g.nonce, &body)?;
+        }
+        if g.flags & FLAG_COMPRESSED != 0 {
+            body = transform::decompress(&body)?;
+        }
+        Ok(Some(body))
     }
 
     fn is_complete(&self) -> bool {

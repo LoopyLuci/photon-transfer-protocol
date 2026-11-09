@@ -9,6 +9,7 @@ fn main() {
     let outcome = match cli.command {
         Command::EncodeStatic(args) => commands::encode_static::run(args),
         Command::EncodeKinetic(args) => commands::encode_kinetic::run(args),
+        Command::Decode(args) => commands::decode::run(args),
         Command::Inspect(args) => commands::inspect::run(args),
         Command::SelfTest => commands::self_test::run(),
     };
