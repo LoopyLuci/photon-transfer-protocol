@@ -11,59 +11,51 @@ import kotlin.random.Random
 /**
  * Property tests for the fountain fallback.
  *
- * Each property is stated against what the code guarantees. A sufficient set
- * of packets (the recommended count) recovers the source for the random inputs
- * below. Any decode that succeeds is exact. Fewer than K packets never succeed.
+ * Each property states a guarantee of the code. A recommended packet count
+ * recovers the file for the random inputs below. Any decode that succeeds is
+ * exact. Fewer than K packets never succeed.
  */
 class FountainPropertyTest : FreeSpec({
 
-    "the recommended packet count recovers any K-symbol payload" {
-        checkAll(Arb.int(1, 32), Arb.long()) { k, seed ->
-            val symbols = sourceSymbols(k, seed)
-            val codec = LtFountainCodec(symbols, symbolBytes = SYMBOL_BYTES)
-            val count = LtFountainCodec.recommendedPacketCount(k)
-            val decoded = codec.decode((0 until count).map { codec.nextPacket(it) })
-            decoded != null && sameSymbols(decoded, symbols)
+    "the recommended packet count recovers any file of up to 32 symbols" {
+        checkAll(Arb.int(0, 32 * SYMBOL_BYTES), Arb.long()) { length, seed ->
+            val file = payload(length, seed)
+            val packets = LtFountainCodec.encode(file, SYMBOL_BYTES)
+            LtFountainCodec.decode(packets)?.contentEquals(file) == true
         }
     }
 
     "packet count below K never reports success" {
         checkAll(Arb.int(2, 16), Arb.long()) { k, seed ->
-            val symbols = sourceSymbols(k, seed)
-            val codec = LtFountainCodec(symbols, symbolBytes = SYMBOL_BYTES)
-            val packets = (0 until k - 1).map { codec.nextPacket(it) }
-            codec.decode(packets) == null
+            val file = payload(k * SYMBOL_BYTES, seed)
+            val packets = LtFountainCodec.encode(file, SYMBOL_BYTES)
+            LtFountainCodec.decode(packets.take(k - 1)) == null
         }
     }
 
-    "a successful decode never returns wrong data for any subset" {
+    "a successful decode from any subset is exact" {
         checkAll(Arb.int(1, 24), Arb.long(), Arb.long()) { k, seed, pick ->
-            val symbols = sourceSymbols(k, seed)
-            val codec = LtFountainCodec(symbols, symbolBytes = SYMBOL_BYTES)
-            val all = (0 until LtFountainCodec.recommendedPacketCount(k)).map { codec.nextPacket(it) }
+            val file = payload(k * SYMBOL_BYTES, seed)
+            val all = LtFountainCodec.encode(file, SYMBOL_BYTES)
             val subset = all.shuffled(Random(pick)).take(Random(pick).nextInt(1, all.size + 1))
-            val decoded = codec.decode(subset)
-            decoded == null || sameSymbols(decoded, symbols)
+            val decoded = LtFountainCodec.decode(subset)
+            decoded == null || decoded.contentEquals(file)
         }
     }
 
     "packet order does not change the decoded result" {
         checkAll(Arb.int(1, 16), Arb.long()) { k, seed ->
-            val symbols = sourceSymbols(k, seed)
-            val codec = LtFountainCodec(symbols, symbolBytes = SYMBOL_BYTES)
-            val packets = (0 until LtFountainCodec.recommendedPacketCount(k)).map { codec.nextPacket(it) }
-            val a = codec.decode(packets.shuffled(Random(seed)))
-            val b = codec.decode(packets.shuffled(Random(seed + 1)))
-            a == null && b == null || a != null && b != null && sameSymbols(a, b)
+            val file = payload(k * SYMBOL_BYTES, seed)
+            val packets = LtFountainCodec.encode(file, SYMBOL_BYTES)
+            val a = LtFountainCodec.decode(packets.shuffled(Random(seed)))
+            val b = LtFountainCodec.decode(packets.shuffled(Random(seed + 1)))
+            (a == null) == (b == null) && (a == null || a.contentEquals(file))
         }
     }
 })
 
 private const val SYMBOL_BYTES = 16
 
-/** Deterministic source symbols derived from [seed]. */
-internal fun sourceSymbols(k: Int, seed: Long): List<ByteArray> =
-    (0 until k).map { i -> ByteArray(SYMBOL_BYTES) { b -> (seed + i * 31 + b * 7).toByte() } }
-
-internal fun sameSymbols(a: List<ByteArray>, b: List<ByteArray>): Boolean =
-    a.size == b.size && a.zip(b).all { (x, y) -> x.contentEquals(y) }
+/** Deterministic file contents derived from [seed]. */
+private fun payload(length: Int, seed: Long): ByteArray =
+    ByteArray(length) { i -> (seed + i * 31L).toByte() }

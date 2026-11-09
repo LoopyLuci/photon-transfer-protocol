@@ -1,14 +1,17 @@
 //! protonp_core: the Photon Transfer Protocol optical transport codec core.
 //!
 //! Implemented: LT fountain packets with a robust soliton degree
-//! distribution, SHA-256 integrity checks, and the `protonp` CLI.
+//! distribution, zstd compression, AES-256-GCM encryption, SHA-256 integrity
+//! checks, the `protonp` CLI, and the JNI session bridge (see `jni`).
 //!
-//! Not yet implemented: zstd compression, AES-256-GCM encryption, RaptorQ,
-//! CGG symbol rendering, QR fallback, and the JNI bridge (see `jni/codec.rs`).
+//! Not yet implemented: RaptorQ, NB-LDPC inner code, CGG symbol rendering,
+//! and the QR fallback.
 
 pub mod cli;
 pub mod codec;
 pub mod hash;
+pub mod jni;
+pub mod session;
 
 /// Crate version, exposed for diagnostics.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -197,4 +197,10 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // The JNI tests load the host build of the Rust core. Build it first with
+    // `cargo build --release` in core/. Without it, those tests are not registered.
+    systemProperty(
+        "java.library.path",
+        rootProject.file("../core/target/release").absolutePath,
+    )
 }

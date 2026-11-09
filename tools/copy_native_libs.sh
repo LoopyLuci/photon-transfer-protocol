@@ -17,9 +17,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE_DIR="${ROOT_DIR}/core"
 JNI_LIBS_DIR="${ROOT_DIR}/android/app/src/main/jniLibs"
 
+# arm64 only. Add "armv7-linux-androideabi:armeabi-v7a" after running
+# `rustup target add armv7-linux-androideabi`. The app's ABI filter lists
+# armeabi-v7a, so armv7 devices fall back to the Kotlin codec until then.
 TARGETS=(
   "aarch64-linux-android:arm64-v8a"
-  "armv7-linux-androideabi:armeabi-v7a"
 )
 
 echo "Building PROTONP native core (profile: ${PROFILE})…"

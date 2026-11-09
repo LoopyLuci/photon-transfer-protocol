@@ -1,7 +1,7 @@
 # protonp_core
 # Optical transport codec core for Photon Transfer Protocol.
 # Built as an rlib for the `protonp` CLI and tests, and as a cdylib for the
-# Android JNI bridge once it is implemented.
+# Android JNI bridge (`libprotonp_core.so`).
 
 [package]
 name = "protonp_core"
@@ -27,6 +27,7 @@ serde_json = "1.0"
 zstd = "0.13"
 aes-gcm = "0.10"
 getrandom = "0.2"
+jni = "0.21"
 
 [dev-dependencies]
 assert_cmd = "2"

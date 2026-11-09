@@ -137,12 +137,12 @@ is not implemented yet, so the packets are not yet scannable by the Android app.
 | `protonp` CLI: encode-static, encode-kinetic, decode, inspect, self-test | Implemented |
 | zstd compression (on by default, `--no-compress` to disable) | Implemented |
 | AES-256-GCM encryption with a caller-supplied key (`--key-file`) | Implemented; key management is manual |
-| Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; not wire-compatible with the Rust packets |
+| Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; reads and writes the same PTP2 packets as Rust (plain bodies only, checked against Rust golden packets) |
 | RaptorQ | Not implemented (Kotlin adapter only) |
 | CGG symbol rendering, QR fallback | Not implemented |
-| JNI bridge (`core/src/jni/codec.rs`) | Specification only; not compiled, Kotlin `external` calls will fail |
+| JNI session bridge (`core/src/jni/`) | Implemented for encoder and decoder sessions, version and diagnostics; built for arm64 and packaged; NB-LDPC, RaptorQ and policy calls throw `UnsupportedOperationException` |
 | ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
-| Android app build | Gradle wrapper not yet committed |
+| Android app build | Debug APK builds with `libprotonp_core.so` (arm64); unit tests pass, including JNI round trips on the host; not yet run on a device |
 
 ### Android app
 
@@ -150,6 +150,24 @@ is not implemented yet, so the packets are not yet scannable by the Android app.
 cd android/app
 ./gradlew assembleDebug
 ```
+
+### Native core for Android
+
+The app loads `libprotonp_core.so` for the JNI codec bridge. Build it for arm64
+and copy it into `jniLibs/`:
+
+```bash
+rustup target add aarch64-linux-android
+tools/copy_native_libs.sh
+```
+
+Point the linker at the NDK's API 26 clang first. On Windows, set
+`CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER` to `tools/android_linker.cmd` and
+`PROTONP_NDK_CLANG` to the NDK's `aarch64-linux-android26-clang.cmd`. The shim
+drops `--eh-frame-hdr=llvm`, which the NDK clang drivers reject.
+
+The JNI tests in the Android unit tests load the host build instead. Run
+`cargo build --release` in `core/` before `./gradlew testDebugUnitTest`.
 
 ## Key features
 

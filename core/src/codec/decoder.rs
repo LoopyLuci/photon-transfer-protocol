@@ -49,6 +49,16 @@ impl Decoder {
         })
     }
 
+    /// Number of distinct packets ingested so far.
+    pub fn packets_collected(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// Number of source symbols the transfer needs, or 0 before the first packet.
+    pub fn packets_required(&self) -> usize {
+        self.geometry.as_ref().map_or(0, |g| g.k)
+    }
+
     /// Feeds one packet. Returns `true` once the whole file is recoverable.
     /// Duplicate packets are accepted and ignored.
     pub fn ingest(&mut self, bytes: &[u8]) -> Result<bool, String> {
