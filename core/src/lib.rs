@@ -15,6 +15,7 @@ pub mod hash;
 pub mod jni;
 pub mod qr;
 pub mod session;
+pub mod tiles;
 
 /// Crate version, exposed for diagnostics.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

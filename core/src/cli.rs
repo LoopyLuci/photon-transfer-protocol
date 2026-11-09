@@ -37,6 +37,10 @@ pub enum Command {
     DecodeTile(DecodeTileArgs),
     /// Render the CGG glyph set, one row per shape, as a PNG for review.
     GlyphSheet(GlyphSheetArgs),
+    /// Encode a file into a directory of tile PNGs, one fountain packet per tile.
+    EncodeTiles(EncodeTilesArgs),
+    /// Reconstruct a file from a directory of tile PNGs; unreadable tiles are skipped.
+    DecodeTiles(DecodeTilesArgs),
     /// Encode and decode a small payload to check the codec works.
     SelfTest,
 }
@@ -173,6 +177,43 @@ pub struct GlyphSheetArgs {
     /// Pixels per glyph cell.
     #[arg(long, default_value_t = 48)]
     pub cell_px: u32,
+}
+
+/// Arguments for `encode-tiles`.
+#[derive(Args, Debug)]
+pub struct EncodeTilesArgs {
+    /// File to encode.
+    #[arg(long)]
+    pub input: PathBuf,
+    /// Output directory; created if missing. Tiles are written as `tile-NNNNN.png`.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// Symbol alphabet: dense64 (6 bits per cell) or dense-plus128 (7 bits).
+    #[arg(long, value_enum, default_value_t = AlphabetArg::Dense64)]
+    pub alphabet: AlphabetArg,
+    /// Packets emitted per source symbol. Must be at least 1.0.
+    #[arg(long, default_value_t = 1.30)]
+    pub overhead: f32,
+    /// Skip zstd compression.
+    #[arg(long)]
+    pub no_compress: bool,
+    /// File holding a 64-character hex AES-256 key. Enables encryption.
+    #[arg(long)]
+    pub key_file: Option<PathBuf>,
+}
+
+/// Arguments for `decode-tiles`.
+#[derive(Args, Debug)]
+pub struct DecodeTilesArgs {
+    /// Directory holding the tile PNG files.
+    #[arg(long)]
+    pub input: PathBuf,
+    /// File to write the reconstructed data to.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// File holding the 64-character hex AES-256 key, if the transfer is encrypted.
+    #[arg(long)]
+    pub key_file: Option<PathBuf>,
 }
 
 /// Symbol alphabet, as selectable on the command line.

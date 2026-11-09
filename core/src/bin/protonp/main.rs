@@ -16,6 +16,8 @@ fn main() {
         Command::EncodeTile(args) => commands::encode_tile::run(args),
         Command::DecodeTile(args) => commands::decode_tile::run(args),
         Command::GlyphSheet(args) => commands::glyph_sheet::run(args),
+        Command::EncodeTiles(args) => commands::encode_tiles::run(args),
+        Command::DecodeTiles(args) => commands::decode_tiles::run(args),
         Command::SelfTest => commands::self_test::run(),
     };
 

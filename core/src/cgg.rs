@@ -208,6 +208,13 @@ pub fn draw_glyph(image: &mut RgbImage, x0: u32, y0: u32, symbol: u8, cell_px: u
     }
 }
 
+/// Bytes one tile of `geometry` carries in `mode`, after the header cells.
+pub fn payload_capacity(mode: AlphabetMode, geometry: Geometry) -> Result<usize, String> {
+    check_geometry(geometry)?;
+    let bits = body_bits(mode)?;
+    Ok((geometry.cells() - HEADER_CELLS) * bits as usize / 8)
+}
+
 /// Encodes `payload` as a tile image in `mode`.
 pub fn encode_tile(
     payload: &[u8],
@@ -216,8 +223,7 @@ pub fn encode_tile(
 ) -> Result<RgbImage, String> {
     check_geometry(geometry)?;
     let bits = body_bits(mode)?;
-    let body_cells = geometry.cells() - HEADER_CELLS;
-    let capacity = body_cells * bits as usize / 8;
+    let capacity = payload_capacity(mode, geometry)?;
     if payload.len() > capacity {
         return Err(format!(
             "payload is {} bytes; a {:?} tile of this size holds {capacity}",
