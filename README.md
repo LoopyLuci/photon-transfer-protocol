@@ -38,7 +38,7 @@ photon-transfer-protocol/
 │   │   ├── bin/protonp/    # CLI binary (main.rs + encode commands)
 │   │   ├── codec/        # SessionConfig, AlphabetMode, Encoder, Decoder
 │   │   ├── jni/          # JNI bridge (CodecBridgeImpl native methods)
-│   │   └── render.rs     # Symbol rendering helpers
+│   │   └── cgg.rs        # CGG tiles: glyph set, PNG render and read-back
 │   └── tests/            # Integration tests (round-trip, JNI smoke, CLI)
 ├── android/              # Android app (Kotlin + XML)
 │   ├── app/src/main/
@@ -108,6 +108,13 @@ protonp inspect ./packets/packet-00000.bin
 protonp encode-qr --input note.txt --output note.png
 protonp decode-qr --input note.png --output restored.txt
 
+# Put one small file into a CGG tile PNG (dense64 by default; dense-plus128 holds more per tile)
+protonp encode-tile --input note.txt --output note-tile.png --alphabet dense-plus128
+protonp decode-tile --input note-tile.png --output restored.txt
+
+# Render the glyph set, one row per shape and one column per colour, for review
+protonp glyph-sheet --output glyphs.png
+
 # Encode and decode a small payload to check the codec
 protonp self-test
 ```
@@ -130,8 +137,22 @@ python -m pytest
 The app finds `protonp` in this order: the `PROTONP_BIN` environment variable,
 `core/target/release/`, then `PATH`.
 
-Packets are written as `.bin` files. Optical rendering (CGG glyphs to PNG)
-is not implemented yet, so the packets are not yet scannable by the Android app.
+Packets are written as `.bin` files. The fountain packets are not yet drawn as
+CGG tiles, so the Android app cannot scan them yet.
+
+### CGG tiles
+
+A tile is a 100 × 100 grid of 12 px cells, 1200 × 1200 px. Each cell holds one
+glyph: the low four bits pick one of 16 shapes and the high bits pick a palette
+colour. Dense64 uses colours 0–3 (6 bits per cell). DensePlus128 uses colours
+0–7 (7 bits). The first 55 cells always use Dense64 and carry the header: magic,
+mode, payload length and SHA-256.
+
+The spec gives the shape and colour counts but not the glyph outlines or colour
+values, so those are our defaults. They are in `core/src/cgg.rs` (`SHAPES`,
+`PALETTE`, `Shape::contains`). Changing any of them changes the optical format,
+so a tile made with one set does not read with another. Run `protonp glyph-sheet`
+to see the current set.
 
 ## Status
 
@@ -144,7 +165,7 @@ is not implemented yet, so the packets are not yet scannable by the Android app.
 | Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; reads and writes the same PTP2 packets as Rust (plain bodies only, checked against Rust golden packets) |
 | RaptorQ | Not implemented (Kotlin adapter only) |
 | QR fallback: `encode-qr` / `decode-qr`, one code per file (at most 2917 bytes) | Implemented, round-trip tested |
-| CGG symbol rendering | Not implemented; the spec gives 16 shapes and 4–8 colours but not the glyph set |
+| CGG tiles: `encode-tile` / `decode-tile`, `glyph-sheet` | Implemented for Dense64 and DensePlus128 with our glyph defaults (see CGG tiles above), PNG round-trip tested. Readable52 glyphs and camera read are not implemented |
 | JNI session bridge (`core/src/jni/`) | Implemented for encoder and decoder sessions, version and diagnostics; built for arm64 and packaged; NB-LDPC, RaptorQ and policy calls throw `UnsupportedOperationException` |
 | ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
 | Android app build | Debug APK builds with `libprotonp_core.so` (arm64); unit tests pass, including JNI round trips on the host; not yet run on a device |

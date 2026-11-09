@@ -13,6 +13,9 @@ fn main() {
         Command::Inspect(args) => commands::inspect::run(args),
         Command::EncodeQr(args) => commands::encode_qr::run(args),
         Command::DecodeQr(args) => commands::decode_qr::run(args),
+        Command::EncodeTile(args) => commands::encode_tile::run(args),
+        Command::DecodeTile(args) => commands::decode_tile::run(args),
+        Command::GlyphSheet(args) => commands::glyph_sheet::run(args),
         Command::SelfTest => commands::self_test::run(),
     };
 

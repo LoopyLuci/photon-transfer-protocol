@@ -10,9 +10,12 @@ use serde::Serialize;
 
 pub mod decode;
 pub mod decode_qr;
+pub mod decode_tile;
 pub mod encode_kinetic;
 pub mod encode_qr;
 pub mod encode_static;
+pub mod encode_tile;
+pub mod glyph_sheet;
 pub mod inspect;
 pub mod self_test;
 

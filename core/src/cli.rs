@@ -31,6 +31,12 @@ pub enum Command {
     EncodeQr(EncodeQrArgs),
     /// Read a QR code PNG back into the file it carries.
     DecodeQr(DecodeQrArgs),
+    /// Encode a small file into one CGG tile, saved as a PNG.
+    EncodeTile(EncodeTileArgs),
+    /// Read a CGG tile PNG back into the file it carries.
+    DecodeTile(DecodeTileArgs),
+    /// Render the CGG glyph set, one row per shape, as a PNG for review.
+    GlyphSheet(GlyphSheetArgs),
     /// Encode and decode a small payload to check the codec works.
     SelfTest,
 }
@@ -131,6 +137,42 @@ pub struct DecodeQrArgs {
     /// File to write the recovered data to.
     #[arg(long)]
     pub output: PathBuf,
+}
+
+/// Arguments for `encode-tile`.
+#[derive(Args, Debug)]
+pub struct EncodeTileArgs {
+    /// File to encode. Must fit in one tile (see `cgg::Geometry::DEFAULT`).
+    #[arg(long)]
+    pub input: PathBuf,
+    /// PNG file to write.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// Symbol alphabet: dense64 (6 bits per cell) or dense-plus128 (7 bits).
+    #[arg(long, value_enum, default_value_t = AlphabetArg::Dense64)]
+    pub alphabet: AlphabetArg,
+}
+
+/// Arguments for `decode-tile`.
+#[derive(Args, Debug)]
+pub struct DecodeTileArgs {
+    /// PNG file holding one tile.
+    #[arg(long)]
+    pub input: PathBuf,
+    /// File to write the recovered data to.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+/// Arguments for `glyph-sheet`.
+#[derive(Args, Debug)]
+pub struct GlyphSheetArgs {
+    /// PNG file to write.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// Pixels per glyph cell.
+    #[arg(long, default_value_t = 48)]
+    pub cell_px: u32,
 }
 
 /// Symbol alphabet, as selectable on the command line.

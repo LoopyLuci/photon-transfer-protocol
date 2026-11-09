@@ -2,10 +2,13 @@
 //!
 //! Implemented: LT fountain packets with a robust soliton degree
 //! distribution, zstd compression, AES-256-GCM encryption, SHA-256 integrity
-//! checks, the `protonp` CLI, and the JNI session bridge (see `jni`).
+//! checks, QR and CGG tile fallbacks (see `qr` and `cgg`), the `protonp` CLI,
+//! and the JNI session bridge (see `jni`).
 //!
-//! Not yet implemented: RaptorQ, NB-LDPC inner code, and CGG symbol rendering.
+//! Not yet implemented: RaptorQ, NB-LDPC inner code, Readable52 glyphs, and
+//! camera capture.
 
+pub mod cgg;
 pub mod cli;
 pub mod codec;
 pub mod hash;
