@@ -29,8 +29,8 @@ Photon Transfer Protocol splits data into three transport systems:
 ### Repository layout
 
 ```
-prism/
-├── core/                 # Rust codec core (fountain, encryption, JNI bridge)
+photon-transfer-protocol/
+├── core/                 # Rust codec core (fountain codec, CLI; JNI bridge pending)
 │   ├── Cargo.toml        # photon-transfer-protocol_core crate (cdylib for JNI)
 │   ├── src/
 │   │   ├── lib.rs        # Library entry point + self_test()
@@ -86,19 +86,38 @@ cargo test --release
 
 ### CLI usage
 
+The CLI binary is `prism`. Every error exits with status 1.
+
 ```bash
-# Encode a static printable code
-prism encode static --input file.bin --output page.png --mode spc
+# Encode a file into packet files plus manifest.json
+prism encode-static --input file.bin --output ./packets --symbol-bytes 7500 --overhead 1.3
 
-# Encode a kinetic fountain stream
-prism encode kinetic --input file.bin --fps 30 --duration 10
+# Encode the same stream spread across faces (face-00/, face-01/, ...)
+prism encode-kinetic --input file.bin --output ./faces --faces 4
 
-# Inspect a Photon Transfer Protocol symbol
-photon inspect --symbol ./captured_frame.png
+# Print the header of one packet file
+prism inspect ./packets/packet-00000.bin
 
-# Self-test
-photon selftest
+# Encode and decode a small payload to check the codec
+prism self-test
 ```
+
+Packets are written as `.bin` files. Optical rendering (CGG glyphs to PNG)
+is not implemented yet, so the packets are not yet scannable by the Android app.
+
+## Status
+
+| Area | State |
+|------|-------|
+| LT fountain codec, packet format, SHA-256 verification (Rust) | Implemented, with tests |
+| `prism` CLI: encode-static, encode-kinetic, inspect, self-test | Implemented |
+| Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; not wire-compatible with the Rust packets |
+| RaptorQ | Not implemented (Kotlin adapter only) |
+| zstd compression, AES-256-GCM encryption | Not implemented |
+| CGG symbol rendering, QR fallback | Not implemented |
+| JNI bridge (`core/src/jni/codec.rs`) | Specification only; not compiled, Kotlin `external` calls will fail |
+| ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
+| Android app build | Gradle wrapper not yet committed |
 
 ### Android app
 
@@ -109,12 +128,12 @@ cd android/app
 
 ## Key features
 
-- **No back-channel required** — fountain codes ensure forward error correction
-- **SHA-256 verification** — every file is verified before delivery
-- **Native decoder pool** — saturates 60 FPS capture with parallel JNI decoders
-- **QR fallback** — graceful degradation when custom symbols fail to decode
-- **AES-256-GCM encryption** — end-to-end security for sensitive transfers
-- **Cross-app profiles** — v1.1.0 JSON profile format shared with KotMoE and Agentic Workbench
+- **No back-channel required** — fountain (LT) packets; any sufficient subset decodes
+- **SHA-256 verification** — the reconstructed file is checked before it is returned
+- *Planned:* native decoder pool for 60 FPS capture
+- *Planned:* QR fallback when custom symbols fail to decode
+- *Planned:* AES-256-GCM encryption for sensitive transfers
+- *Planned:* cross-app JSON profile format shared with KotMoE and Agentic Workbench
 
 ## Contributing
 

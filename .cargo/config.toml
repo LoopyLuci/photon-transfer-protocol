@@ -1,17 +1,10 @@
-# Windows Rust Android Cross-Compilation Configuration
+# Cargo configuration for the Rust core.
 #
-# This file configures cargo to cross-compile for Android targets from Windows.
-# It addresses two known issues:
-# 1. The aarch64-linux-android target spec adds --eh-frame-hdr=llvm which the
-#    Android NDK clang.exe doesn't recognize directly as a linker flag.
-# 2. MSYS path conversion breaks native Windows paths.
+# No machine-specific NDK paths are committed. For a local Android build,
+# either use cargo-ndk (it sets the linker automatically), or export the
+# linker for your NDK install before running cargo, for example:
 #
-# Solution: Use clang.exe as the linker (it knows the Android sysroot),
-# and use -Clink-arg to pass the eh-frame-hdr flag via -Wl, which clang
-# forwards to the underlying linker.
-
-[target.aarch64-linux-android]
-# clang.exe is a real Windows .exe — cargo can exec it natively
-# It knows the Android sysroot and can find -ldl, -llog, etc.
-linker = "X:/Dev/android-ndk/27.3.13750724/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
-ar = "X:/Dev/android-ndk/27.3.13750724/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
+#   export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android26-clang
+#   export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$ANDROID_NDK/toolchains/llvm/prebuilt/<host>/bin/llvm-ar
+#
+# On Windows, use the .exe names from the same bin directory.

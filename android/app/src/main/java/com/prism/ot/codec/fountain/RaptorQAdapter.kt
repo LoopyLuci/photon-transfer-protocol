@@ -13,15 +13,13 @@ import javax.inject.Singleton
  * it achieves near-optimal overhead — typically K + 2 packets recover K
  * source symbols — and has linear-time encoding/decoding.
  *
- * The actual arithmetic lives in the native Rust core (the
- * `fountain_raptor_q` crate provides an RFC-aligned implementation built on
- * `fountain_engine`). This adapter owns the session-level bookkeeping:
- * source-block partitioning, ESI allocation, and overhead policy.
+ * The arithmetic is meant to live in the native Rust core, which does not
+ * implement RaptorQ yet (`bridge.raptorQParams` has no native export). Until
+ * it does, transfers use the LT codec in [LtFountainCodec]. This adapter owns
+ * the session-level bookkeeping: source-block partitioning, ESI allocation,
+ * and overhead policy.
  *
- * References:
- *  - RFC 6330: RaptorQ Forward Error Correction Scheme for Object Delivery.
- *  - `fountain_raptor_q` (Rust): systematic RaptorQ with RFC degree sets,
- *    LDPC relationships, and octet-field HDPC arithmetic.
+ * Reference: RFC 6330, RaptorQ Forward Error Correction Scheme for Object Delivery.
  */
 @Singleton
 class RaptorQAdapter @Inject constructor(
@@ -67,12 +65,14 @@ class RaptorQAdapter @Inject constructor(
     }
 
     /**
-     * Validates that a received ESI is in range. ESIs in
-     * `[params.k, params.numTotal)` are precode symbols and must not be
-     * transmitted as repair symbols; they are reconstructed by the decoder.
+     * Validates that a received repair ESI is in range. Repair ESIs run from
+     * `params.repairEsiStart` up to, but excluding, [MAX_REPAIR_ESI]
+     * (RFC 6330 allows ESIs up to 2^24 - 1). Precode ESIs in
+     * `[params.k, params.numTotal)` are reconstructed by the decoder and are
+     * never sent as repair symbols.
      */
     fun isValidRepairEsi(params: RaptorQParams, esi: Int): Boolean =
-        esi >= params.repairEsiStart && esi < params.numTotal + MAX_REPAIR_ESI
+        esi >= params.repairEsiStart && esi < MAX_REPAIR_ESI
 
     companion object {
         /** RFC 6330 allows ESIs up to 2^24 - 1. */

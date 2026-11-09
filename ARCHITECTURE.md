@@ -3,6 +3,11 @@
 This document explains the architecture of Photon Transfer Protocol in detail. It is intended for
 contributors who want to understand how the system fits together.
 
+> **Status:** this is the target design. The implemented subset is listed in the
+> [README status table](README.md#status). Packets today are LT fountain packets with a
+> SHA-256 check (see `core/src/codec/packet.rs`); the RaptorQ, zstd, AES, CGG rendering and
+> JNI layers described below are not implemented yet.
+
 ## System overview
 
 ```

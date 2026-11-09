@@ -52,6 +52,10 @@ rustup target add aarch64-linux-android
 rustup target add armv7-linux-androideabi
 ```
 
+Android cross-compilation needs the NDK linker. The repository does not commit
+machine-specific paths. Use `cargo ndk`, or set `CARGO_TARGET_<TRIPLE>_LINKER`
+as described in [`.cargo/config.toml`](.cargo/config.toml).
+
 ### Android setup
 
 ```bash

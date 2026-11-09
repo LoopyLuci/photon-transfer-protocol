@@ -6,10 +6,10 @@ import com.prism.ot.core.PrismResult
 import com.prism.ot.di.IoDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import okio.Buffer
-import okio.HashingSink
 import okio.HashingSource
 import okio.blackholeSink
+import okio.buffer
+import okio.source
 import java.io.File
 import java.security.MessageDigest
 import javax.inject.Inject
@@ -18,9 +18,9 @@ import javax.inject.Singleton
 /**
  * Okio-backed streaming SHA-256 verifier.
  *
- * `HashingSource` and `HashingSink` are used because they compute the
- * digest as bytes flow through, eliminating the separate verification
- * pass that would otherwise be required after reconstruction.
+ * `HashingSource` computes the digest as bytes flow through, so a file can
+ * be hashed in one pass. [hashingSink] hashes bytes as they are written, so
+ * the receiver needs no extra pass after reconstruction.
  */
 @Singleton
 class Sha256VerifierImpl @Inject constructor(
@@ -31,9 +31,8 @@ class Sha256VerifierImpl @Inject constructor(
     override suspend fun hashSource(source: FileSource): PrismResult<String> =
         withContext(ioDispatcher) {
             runCatching {
-                val buffer = Buffer()
-                val tmp = ByteArray(BUFFER_BYTES)
                 val digest = MessageDigest.getInstance("SHA-256")
+                val tmp = ByteArray(BUFFER_BYTES)
                 while (true) {
                     val n = source.read(tmp)
                     if (n < 0) break
@@ -52,16 +51,11 @@ class Sha256VerifierImpl @Inject constructor(
     override suspend fun hashFile(file: File): PrismResult<String> =
         withContext(ioDispatcher) {
             runCatching {
-                val source = file.source().buffer()
-                HashingSource.sha256(source).use { hashing ->
-                    val sink = HashingSink.sha256(blackholeSink()).buffer()
-                    hashing.use { src ->
-                        while (true) {
-                            val n = src.read(Buffer(), BUFFER_BYTES)
-                            if (n == -1L) break
-                        }
+                file.source().use { raw ->
+                    HashingSource.sha256(raw).use { hashing ->
+                        hashing.buffer().readAll(blackholeSink())
+                        hashing.hash.hex()
                     }
-                    hashing.hash.hex()
                 }
             }.fold(
                 onSuccess = { PrismResult.Success(it) },
@@ -82,19 +76,19 @@ class Sha256VerifierImpl @Inject constructor(
         return MessageDigest.isEqual(a, b)
     }
 
+    /** Hashes every byte written through it; the digest is final after [close]. */
     private class OkioHashingFileSink(
         private val delegate: FileSink,
     ) : HashingFileSink {
 
         private val digest = MessageDigest.getInstance("SHA-256")
-        private val shaSink = HashingSink.sha256(okio.blackholeSink()).buffer()
-        @Volatile private var closed = false
+        private var closed = false
+        private var hexDigest = ""
 
         override val uri get() = delegate.uri
 
         override suspend fun write(buffer: ByteArray, offset: Int, length: Int) {
             digest.update(buffer, offset, length)
-            shaSink.write(buffer, offset, length)
             delegate.write(buffer, offset, length)
         }
 
@@ -102,13 +96,14 @@ class Sha256VerifierImpl @Inject constructor(
 
         override fun digestHex(): String {
             check(closed) { "digestHex() called before close()" }
-            return shaSink.hash.hex()
+            return hexDigest
         }
 
         override fun close() {
-            runCatching { shaSink.close() }
-            runCatching { delegate.close() }
+            if (closed) return
             closed = true
+            runCatching { delegate.close() }
+            hexDigest = digest.digest().joinToString(separator = "") { "%02x".format(it) }
         }
     }
 

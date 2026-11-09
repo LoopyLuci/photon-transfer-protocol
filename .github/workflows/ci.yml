@@ -52,7 +52,7 @@ jobs:
 
       - name: Kotlin lint
         working-directory: android
-        run: ./gradlew lintDebug
+        run: ./gradlew :app:lintDebug
 
       - name: Check for TODO/FIXME
         run: |
@@ -113,13 +113,14 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*') }}
           restore-keys: ${{ runner.os }}-gradle-
       - name: Unit tests
+        working-directory: android
         run: ./gradlew :app:testDebugUnitTest
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-unit-reports
-          path: app/build/reports/tests/
+          path: android/app/build/reports/tests/
 
   android-build:
     name: Android Debug Build
@@ -137,7 +138,7 @@ jobs:
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r27c
+          ndk-version: r27d
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -149,12 +150,13 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*') }}
           restore-keys: ${{ runner.os }}-gradle-
       - name: Build debug APK
+        working-directory: android
         run: ./gradlew :app:assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: photon-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/*.apk
 
   android-instrumented:
     name: Instrumented Tests (Emulator)
@@ -178,6 +180,7 @@ jobs:
           api-level: 34
           arch: arm64-v8a
           target: google_apis
+          working-directory: android
           script: ./gradlew :app:connectedDebugAndroidTest
 
   rust-on-device:

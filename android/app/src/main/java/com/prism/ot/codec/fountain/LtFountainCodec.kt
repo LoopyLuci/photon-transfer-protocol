@@ -1,8 +1,7 @@
 package com.prism.ot.codec.fountain
 
-import com.prism.ot.core.PrismConstants
+import java.nio.ByteBuffer
 import kotlin.math.ln
-import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
@@ -16,9 +15,13 @@ import kotlin.random.Random
  *  3. The degree-distribution logic here is the reference the native
  *     side is validated against.
  *
+ * Neighbour sets are derived from the packet sequence number, so the
+ * decoder reconstructs them without them being sent. Packets are not
+ * wire-compatible with the Rust `prism_core` LT packets yet.
+ *
  * Wire format per packet (little-endian):
  *   [4] sequence
- *   [8] seed
+ *   [8] seed (equal to the sequence; kept for format stability)
  *   [4] degree
  *   [4] payloadLength
  *   [payloadLength] payload
@@ -30,45 +33,50 @@ class LtFountainCodec(
 
     private val k = sourceSymbols.size
     private val idealDegree = maxOf(2, (ln(k.toDouble()) + 1.0).toInt())
-    private val random = Random(k)
 
     fun nextPacket(sequence: Int): ByteArray {
-        val degree = sampleDegree(random)
-        val neighbours = sampleNeighbours(random, degree)
+        val degree = sampleDegree(Random(sequence))
+        val neighbours = sampleNeighbours(Random(sequence), degree)
         val payload = xorSymbols(neighbours)
-        return encodePacket(sequence, random.nextLong(), degree, payload)
+        return encodePacket(sequence, sequence.toLong(), degree, payload)
     }
 
+    /**
+     * Peeling decoder. Returns the k source symbols in order, or `null` if
+     * the packets do not yet determine all of them.
+     */
     fun decode(packets: List<ByteArray>, required: Int = k): List<ByteArray>? {
-        val peelingGraph = mutableMapOf<Int, MutableSet<Int>>()
-        val symbolPayloads = mutableMapOf<Int, ByteArray>()
-
-        for (raw in packets) {
-            val (seq, _, _, payload) = decodePacket(raw)
-            val degree = raw[16].toInt() and 0xFF // degree at offset 16 (4+8+4)
-            val neighbours = sampleNeighboursForSequence(seq, degree)
-            peelingGraph[seq] = neighbours.toMutableSet()
-            symbolPayloads[seq] = payload
+        val equations = packets.map { raw ->
+            val packet = decodePacket(raw)
+            Equation(
+                neighbours = sampleNeighbours(Random(packet.sequence), packet.degree).toMutableSet(),
+                payload = packet.payload.copyOf(),
+            )
         }
+        val solved = arrayOfNulls<ByteArray>(k)
 
-        val solved = mutableMapOf<Int, ByteArray>()
         var progress = true
-        while (progress && solved.size < k) {
+        while (progress) {
             progress = false
-            val iterator = peelingGraph.entries.iterator()
-            while (iterator.hasNext()) {
-                val (seq, neighbours) = iterator.next()
-                neighbours.removeAll(solved.keys)
-                if (neighbours.size == 1) {
-                    val resolved = neighbours.first()
-                    val payload = symbolPayloads.getValue(seq)
-                    solved[resolved] = payload
+            for (equation in equations) {
+                // Fold known symbols out of this equation.
+                val iterator = equation.neighbours.iterator()
+                while (iterator.hasNext()) {
+                    val known = solved[iterator.next()] ?: continue
+                    xorInto(equation.payload, known)
                     iterator.remove()
-                    progress = true
+                }
+                if (equation.neighbours.size == 1) {
+                    val index = equation.neighbours.first()
+                    equation.neighbours.clear()
+                    if (solved[index] == null) {
+                        solved[index] = equation.payload
+                        progress = true
+                    }
                 }
             }
         }
-        return if (solved.size >= k) (0 until k).map { solved.getValue(it) } else null
+        return if (solved.all { it != null }) solved.map { it!! } else null
     }
 
     private fun sampleDegree(rng: Random): Int {
@@ -88,24 +96,20 @@ class LtFountainCodec(
             while (size < degree.coerceAtMost(k)) add(rng.nextInt(k))
         }
 
-    private fun sampleNeighboursForSequence(sequence: Int, degree: Int): Set<Int> {
-        // Deterministic replay: the decoder derives neighbours from the
-        // sequence and degree using the same RNG seed as the encoder.
-        val rng = Random(sequence)
-        return sampleNeighbours(rng, degree)
-    }
-
     private fun xorSymbols(indices: Set<Int>): ByteArray {
         val out = ByteArray(symbolBytes)
-        for (i in indices) {
-            val sym = sourceSymbols[i]
-            for (b in 0 until symbolBytes) out[b] = (out[b].toInt() xor sym[b].toInt()).toByte()
-        }
+        for (i in indices) xorInto(out, sourceSymbols[i])
         return out
     }
 
+    private fun xorInto(target: ByteArray, source: ByteArray) {
+        for (b in 0 until symbolBytes) {
+            target[b] = (target[b].toInt() xor source[b].toInt()).toByte()
+        }
+    }
+
     private fun encodePacket(sequence: Int, seed: Long, degree: Int, payload: ByteArray): ByteArray {
-        val out = java.nio.ByteBuffer.allocate(20 + payload.size)
+        val out = ByteBuffer.allocate(HEADER_BYTES + payload.size)
         out.putInt(sequence)
         out.putLong(seed)
         out.putInt(degree)
@@ -113,6 +117,11 @@ class LtFountainCodec(
         out.put(payload)
         return out.array()
     }
+
+    private class Equation(
+        val neighbours: MutableSet<Int>,
+        val payload: ByteArray,
+    )
 
     private data class DecodedPacket(
         val sequence: Int,
@@ -122,12 +131,17 @@ class LtFountainCodec(
     )
 
     private fun decodePacket(raw: ByteArray): DecodedPacket {
-        val buf = java.nio.ByteBuffer.wrap(raw)
+        val buf = ByteBuffer.wrap(raw)
         val seq = buf.int
         val seed = buf.long
         val degree = buf.int
         val len = buf.int
         val payload = ByteArray(len).also { buf.get(it) }
         return DecodedPacket(seq, seed, degree, payload)
+    }
+
+    private companion object {
+        /** Bytes before the payload: sequence, seed, degree and payload length. */
+        const val HEADER_BYTES = 4 + 8 + 4 + 4
     }
 }

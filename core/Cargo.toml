@@ -1,31 +1,34 @@
 # prism_core
-# JNI bindings for the Photon Transfer Protocol optical transfer codec
-# Platform: Android (via ndk-build) / Desktop
+# Optical transport codec core for Photon Transfer Protocol.
+# Built as an rlib for the `prism` CLI and tests, and as a cdylib for the
+# Android JNI bridge once it is implemented.
 
 [package]
 name = "prism_core"
 version = "0.1.0"
 edition = "2021"
-description = "Photon Transfer Protocol optical transfer codec core with JNI bindings"
+rust-version = "1.75"
+description = "Photon Transfer Protocol optical transfer codec core"
 license = "Apache-2.0"
 repository = "https://github.com/LoopyLuci/photon-transfer-protocol"
 homepage = "https://github.com/LoopyLuci/photon-transfer-protocol"
 
 [lib]
 name = "prism_core"
-crate-type = ["cdylib"]
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-jni = "0.21"
-fountain_engine = "1.2"
-fountain_raptor_q = "1.1"
 serde = { version = "1", features = ["derive"] }
-bincode = "1.3"
 clap = { version = "4.0", features = ["derive"] }
 anyhow = "1.0"
 sha2 = "0.10"
 hex = "0.4"
 serde_json = "1.0"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
 
 [profile.release]
 opt-level = 3
