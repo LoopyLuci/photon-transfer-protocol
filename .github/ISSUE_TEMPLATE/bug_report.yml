@@ -1,5 +1,5 @@
 name: Bug report
-about: Report a reproducible bug in PRISM
+about: Report a reproducible bug in PROTONP
 labels: bug
 body:
   - type: markdown
@@ -19,7 +19,7 @@ body:
     id: component
     attributes:
       label: Component
-      description: Which part of PRISM is affected?
+      description: Which part of PROTONP is affected?
       options:
         - Rust core (codec, JNI)
         - Android app (UI, camera)
@@ -33,7 +33,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: What version of PRISM are you running?
+      description: What version of PROTONP are you running?
       placeholder: e.g. 0.1.0
     validations:
       required: true

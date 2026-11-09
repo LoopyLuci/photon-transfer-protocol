@@ -1,4 +1,4 @@
-//! PRISM codec core module.
+//! PROTONP codec core module.
 
 pub mod alphabet_mode;
 pub mod decoder;

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- App -->
-    <string name="app_name">PRISM</string>
+    <string name="app_name">PROTONP</string>
     <string name="app_tagline">Optical data transport</string>
 
     <!-- Home -->
@@ -15,14 +15,14 @@
     <string name="home_stat_sessions">Sessions</string>
     <string name="home_stat_transferred">Transferred</string>
     <string name="home_stat_default">Default</string>
-    <string name="home_footer">PRISM format v1 · native core · all processing on device</string>
+    <string name="home_footer">PROTONP format v1 · native core · all processing on device</string>
 
     <!-- Scanner common -->
-    <string name="scan_notification_title">PRISM scanning</string>
+    <string name="scan_notification_title">PROTONP scanning</string>
     <string name="scan_notification_text">Camera is active. Tap to return.</string>
     <string name="scan_notification_stop">Stop</string>
     <string name="scan_notification_channel">Scanning session</string>
-    <string name="scan_notification_channel_desc">Keeps PRISM active during a transfer</string>
+    <string name="scan_notification_channel_desc">Keeps PROTONP active during a transfer</string>
     <string name="scan_stop_title">Stop scanning?</string>
     <string name="scan_stop_message">Collected packets will be discarded. You can start again from the same page.</string>
     <string name="scan_stop_confirm">Stop</string>
@@ -31,7 +31,7 @@
     <string name="scan_detecting_mode">Detecting scene…</string>
 
     <!-- Motor -->
-    <string name="motor_notification_title">PRISM motor connected</string>
+    <string name="motor_notification_title">PROTONP motor connected</string>
     <string name="motor_notification_text">Rotating mass is under app control.</string>
     <string name="motor_notification_stop">Disconnect</string>
     <string name="motor_notification_channel">Motor control</string>
@@ -42,7 +42,7 @@
     <string name="motor_no_motor">No motor</string>
     <string name="motor_connected">Motor connected</string>
     <string name="motor_picker_title">Select a rotating mass</string>
-    <string name="motor_picker_scanning">Scanning for PRISM motors…</string>
+    <string name="motor_picker_scanning">Scanning for PROTONP motors…</string>
     <string name="motor_picker_empty">No motors found. Make sure the mass is powered on.</string>
     <string name="motor_picker_close">Close</string>
     <string name="motor_face_rate">Face decode rate</string>
@@ -91,7 +91,7 @@
 
     <!-- Permissions -->
     <string name="permission_camera_title">Camera access is required</string>
-    <string name="permission_camera_message">PRISM uses the camera to read optical codes. No images leave your device.</string>
+    <string name="permission_camera_message">PROTONP uses the camera to read optical codes. No images leave your device.</string>
     <string name="permission_camera_grant">Grant camera access</string>
     <string name="permission_open_settings">Open app settings</string>
 

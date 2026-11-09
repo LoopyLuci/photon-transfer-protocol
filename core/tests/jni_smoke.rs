@@ -8,6 +8,6 @@
 
 #[test]
 fn core_codec_works_on_device() {
-    assert!(!prism_core::VERSION.is_empty());
-    assert!(prism_core::self_test());
+    assert!(!protonp_core::VERSION.is_empty());
+    assert!(protonp_core::self_test());
 }

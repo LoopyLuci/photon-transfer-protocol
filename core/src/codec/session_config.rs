@@ -1,4 +1,4 @@
-//! Session configuration for the PRISM codec.
+//! Session configuration for the PROTONP codec.
 
 use crate::codec::alphabet_mode::AlphabetMode;
 use crate::codec::transform::EncryptionKey;

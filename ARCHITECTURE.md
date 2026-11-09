@@ -248,7 +248,7 @@ class CodecBridgeImpl : CodecBridge {
 ```rust
 // Rust side
 #[no_mangle]
-pub extern "system" fn Java_com_prism_ot_codec_CodecBridgeImpl_nativeCreateEncoder(
+pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_nativeCreateEncoder(
     env: JNIEnv, _class: JClass, config: JObject,
 ) -> jlong {
     // Deserialize SessionConfig, build Encoder, Box::into_raw as jlong
@@ -306,7 +306,7 @@ fn test_encode_decode_round_trip() {
 ### Kotlin tests
 
 ```kotlin
-// android/app/src/test/java/com/prism/ot/codec/PhotonCodecTest.kt
+// android/app/src/test/java/com/protonp/ot/codec/PhotonCodecTest.kt
 @Test
 fun testEncodeDecodeRoundTrip() {
     val payload = "test data".toByteArray()

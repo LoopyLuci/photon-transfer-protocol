@@ -1,13 +1,13 @@
-//! Command-line definitions for the `prism` binary.
+//! Command-line definitions for the `protonp` binary.
 
 use crate::codec::AlphabetMode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
-/// Top-level `prism` command line.
+/// Top-level `protonp` command line.
 #[derive(Parser, Debug)]
 #[command(
-    name = "prism",
+    name = "protonp",
     version,
     about = "Photon Transfer Protocol optical codec CLI"
 )]

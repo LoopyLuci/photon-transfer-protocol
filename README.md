@@ -35,16 +35,16 @@ photon-transfer-protocol/
 │   ├── src/
 │   │   ├── lib.rs        # Library entry point + self_test()
 │   │   ├── cli.rs        # Clap-based CLI (encode/inspect/selftest)
-│   │   ├── bin/prism/    # CLI binary (main.rs + encode commands)
+│   │   ├── bin/protonp/    # CLI binary (main.rs + encode commands)
 │   │   ├── codec/        # SessionConfig, AlphabetMode, Encoder, Decoder
 │   │   ├── jni/          # JNI bridge (CodecBridgeImpl native methods)
 │   │   └── render.rs     # Symbol rendering helpers
 │   └── tests/            # Integration tests (round-trip, JNI smoke, CLI)
 ├── android/              # Android app (Kotlin + XML)
 │   ├── app/src/main/
-│   │   ├── java/com/prism/ot/
-│   │   │   ├── core/      # PrismConstants, PrismError, PrismLogger, PrismResult
-│   │   │   ├── codec/     # CodecBridge, PrismCodec, Alphabet, Fountain codecs
+│   │   ├── java/com/protonp/ot/
+│   │   │   ├── core/      # ProtonpConstants, ProtonpError, ProtonpLogger, ProtonpResult
+│   │   │   ├── codec/     # CodecBridge, ProtonpCodec, Alphabet, Fountain codecs
 │   │   │   ├── capture/   # CameraX integration, frame analysis
 │   │   │   ├── session/   # Transfer orchestration + state machine
 │   │   │   ├── ui/        # 4 ViewModels + 5 screens (Jetpack Compose)
@@ -86,27 +86,45 @@ cargo test --release
 
 ### CLI usage
 
-The CLI binary is `prism`. Every error exits with status 1.
+The CLI binary is `protonp`. Every error exits with status 1.
 
 ```bash
 # Encode a file into packet files plus manifest.json (zstd on by default)
-prism encode-static --input file.bin --output ./packets --symbol-bytes 7500 --overhead 1.3
+protonp encode-static --input file.bin --output ./packets --symbol-bytes 7500 --overhead 1.3
 
 # Encrypt with AES-256-GCM: the key file holds 64 hex characters
-prism encode-static --input file.bin --output ./packets --key-file ./key.hex
+protonp encode-static --input file.bin --output ./packets --key-file ./key.hex
 
 # Reconstruct the file from every .bin under a directory
-prism decode --input ./packets --output restored.bin --key-file ./key.hex
+protonp decode --input ./packets --output restored.bin --key-file ./key.hex
 
 # Encode the same stream spread across faces (face-00/, face-01/, ...)
-prism encode-kinetic --input file.bin --output ./faces --faces 4
+protonp encode-kinetic --input file.bin --output ./faces --faces 4
 
 # Print the header of one packet file
-prism inspect ./packets/packet-00000.bin
+protonp inspect ./packets/packet-00000.bin
 
 # Encode and decode a small payload to check the codec
-prism self-test
+protonp self-test
 ```
+
+### Desktop GUI
+
+`python/` contains a PySide6 desktop app that drives the same `protonp` binary.
+It has Encode (static or kinetic, optional key file), Decode, Inspect, and a
+self-test button. The codec runs on a worker thread, so the window stays
+responsive during large transfers.
+
+```bash
+cd core && cargo build --release --bin protonp && cd ..
+cd python
+python -m pip install -r requirements.txt
+python -m ptp_gui
+python -m pytest
+```
+
+The app finds `protonp` in this order: the `PROTONP_BIN` environment variable,
+`core/target/release/`, then `PATH`.
 
 Packets are written as `.bin` files. Optical rendering (CGG glyphs to PNG)
 is not implemented yet, so the packets are not yet scannable by the Android app.
@@ -116,7 +134,7 @@ is not implemented yet, so the packets are not yet scannable by the Android app.
 | Area | State |
 |------|-------|
 | LT fountain codec, packet format, SHA-256 verification (Rust) | Implemented, with tests |
-| `prism` CLI: encode-static, encode-kinetic, decode, inspect, self-test | Implemented |
+| `protonp` CLI: encode-static, encode-kinetic, decode, inspect, self-test | Implemented |
 | zstd compression (on by default, `--no-compress` to disable) | Implemented |
 | AES-256-GCM encryption with a caller-supplied key (`--key-file`) | Implemented; key management is manual |
 | Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; not wire-compatible with the Rust packets |

@@ -20,12 +20,12 @@ val keystoreProps = Properties().apply {
 }
 
 android {
-    namespace = "com.prism.ot"
+    namespace = "com.protonp.ot"
     compileSdk = 35
     ndkVersion = "27.3.13750724"
 
     defaultConfig {
-        applicationId = "com.prism.ot"
+        applicationId = "com.protonp.ot"
         minSdk = 29
         targetSdk = 35
         versionCode = 1
@@ -167,6 +167,11 @@ dependencies {
     implementation(libs.okio)
     implementation(libs.androidx.datastore.preferences)
 
+    // ---- ML runtime (LiteRT / TFLite) ----
+    implementation(libs.tensorflow.lite)
+    implementation(libs.tensorflow.lite.gpu)
+    implementation(libs.tensorflow.lite.gpu.api)
+
     // ---- Permissions ----
     implementation(libs.accompanist.permissions)
 
@@ -181,8 +186,15 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockk)
     testImplementation(libs.turbine)
+    testImplementation(libs.kotest.runner.junit5)
+    testImplementation(libs.kotest.assertions.core)
+    testImplementation(libs.kotest.property)
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
+}
+
+tasks.withType<Test> {
+    useJUnitPlatform()
 }

@@ -130,7 +130,7 @@ core/src/
 ### Android packages
 
 ```
-android/app/src/main/java/com/prism/ot/
+android/app/src/main/java/com/protonp/ot/
 ├── core/           # Constants, errors, logger
 ├── codec/          # Codec bridge, fountain codecs
 ├── capture/        # CameraX integration
@@ -148,8 +148,8 @@ android/app/src/main/java/com/prism/ot/
 ### 1. Fork and clone
 
 ```bash
-git clone https://github.com/your-username/prism.git
-cd prism
+git clone https://github.com/your-username/protonp.git
+cd protonp
 ```
 
 ### 2. Create a branch

@@ -60,7 +60,7 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <!-- APK installer: only needed if PRISM ever offers an in-app
+    <!-- APK installer: only needed if PROTONP ever offers an in-app
          install path. The current delivery path uses ACTION_VIEW with a
          content URI, which delegates to the system installer and does
          not require this permission. Declared for forward compatibility
@@ -78,7 +78,7 @@
     <!-- Application                                                    -->
     <!-- ============================================================ -->
     <application
-        android:name=".PrismApplication"
+        android:name=".ProtonpApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -87,7 +87,7 @@
         android:largeHeap="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Prism"
+        android:theme="@style/Theme.Protonp"
         android:usesCleartextTraffic="false"
         android:extractNativeLibs="true"
         tools:targetApi="35">
@@ -100,7 +100,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density|fontScale"
-            android:theme="@style/Theme.Prism.Starting">
+            android:theme="@style/Theme.Protonp.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -137,10 +137,10 @@
         <!-- Diagnostics                                              -->
         <!-- ======================================================== -->
         <meta-data
-            android:name="com.prism.ot.NATIVE_CORE_VERSION"
+            android:name="com.protonp.ot.NATIVE_CORE_VERSION"
             android:value="0.1.0" />
 
-        <!-- Disable WorkManager / Startup initialisers that PRISM does
+        <!-- Disable WorkManager / Startup initialisers that PROTONP does
              not use, to keep cold start fast. -->
         <provider
             android:name="androidx.startup.InitializationProvider"

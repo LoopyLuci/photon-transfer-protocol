@@ -9,7 +9,7 @@ Only the latest release of Photon Transfer Protocol is supported with security u
 If you discover a security vulnerability, please report it privately:
 
 1. **Do not** open a public issue
-2. Email the maintainers at: security@prism.example.com
+2. Email the maintainers at: security@protonp.example.com
 3. Include:
    - Description of the vulnerability
    - Steps to reproduce

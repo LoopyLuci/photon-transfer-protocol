@@ -1,0 +1,22 @@
+use clap::Parser;
+use protonp_core::cli::{Cli, Command};
+
+mod commands;
+
+fn main() {
+    let cli = Cli::parse();
+
+    let outcome = match cli.command {
+        Command::EncodeStatic(args) => commands::encode_static::run(args),
+        Command::EncodeKinetic(args) => commands::encode_kinetic::run(args),
+        Command::Decode(args) => commands::decode::run(args),
+        Command::Inspect(args) => commands::inspect::run(args),
+        Command::SelfTest => commands::self_test::run(),
+    };
+
+    // Exit status is a contract with the shell: 0 = success, 1 = any error.
+    if let Err(err) = outcome {
+        eprintln!("protonp: {err:#}");
+        std::process::exit(1);
+    }
+}

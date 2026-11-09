@@ -1,4 +1,4 @@
-//! Symbol alphabet modes for the PRISM codec.
+//! Symbol alphabet modes for the PROTONP codec.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum AlphabetMode {

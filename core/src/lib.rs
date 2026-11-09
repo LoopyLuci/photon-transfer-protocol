@@ -1,7 +1,7 @@
-//! prism_core: the Photon Transfer Protocol optical transport codec core.
+//! protonp_core: the Photon Transfer Protocol optical transport codec core.
 //!
 //! Implemented: LT fountain packets with a robust soliton degree
-//! distribution, SHA-256 integrity checks, and the `prism` CLI.
+//! distribution, SHA-256 integrity checks, and the `protonp` CLI.
 //!
 //! Not yet implemented: zstd compression, AES-256-GCM encryption, RaptorQ,
 //! CGG symbol rendering, QR fallback, and the JNI bridge (see `jni/codec.rs`).
@@ -15,7 +15,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Returns true if the codec can encode a small payload and decode it back intact.
 pub fn self_test() -> bool {
-    let payload = b"prism-self-test";
+    let payload = b"protonp-self-test";
     let config = codec::SessionConfig {
         symbol_bytes: 4,
         ..Default::default()

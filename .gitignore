@@ -20,3 +20,9 @@ target/
 Cargo.lock
 *.rs.bk
 *.pdb
+
+# Python
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.venv/

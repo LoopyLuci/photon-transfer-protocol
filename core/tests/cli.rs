@@ -1,4 +1,4 @@
-//! End-to-end tests for the `prism` binary.
+//! End-to-end tests for the `protonp` binary.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -6,8 +6,8 @@ use std::path::Path;
 
 const KEY_HEX: &str = "4242424242424242424242424242424242424242424242424242424242424242";
 
-fn prism() -> Command {
-    Command::cargo_bin("prism").unwrap()
+fn protonp() -> Command {
+    Command::cargo_bin("protonp").unwrap()
 }
 
 fn write_key(dir: &Path, name: &str, hex: &str) -> std::path::PathBuf {
@@ -18,7 +18,7 @@ fn write_key(dir: &Path, name: &str, hex: &str) -> std::path::PathBuf {
 
 #[test]
 fn self_test_exits_zero() {
-    prism()
+    protonp()
         .arg("self-test")
         .assert()
         .success()
@@ -28,7 +28,7 @@ fn self_test_exits_zero() {
 #[test]
 fn missing_input_fails_with_code_one() {
     let dir = tempfile::tempdir().unwrap();
-    prism()
+    protonp()
         .args([
             "encode-static",
             "--input",
@@ -48,7 +48,7 @@ fn encodes_a_small_file_and_inspects_a_packet() {
     std::fs::write(&input, vec![0xABu8; 4096]).unwrap();
     let out = dir.path().join("out");
 
-    prism()
+    protonp()
         .args(["encode-static", "--input"])
         .arg(&input)
         .arg("--output")
@@ -62,7 +62,7 @@ fn encodes_a_small_file_and_inspects_a_packet() {
     let packet = out.join("packet-00000.bin");
     assert!(packet.exists());
 
-    prism()
+    protonp()
         .arg("inspect")
         .arg(&packet)
         .assert()
@@ -82,7 +82,7 @@ fn encode_then_decode_round_trips_a_file() {
     let packets = dir.path().join("packets");
     let output = dir.path().join("restored.bin");
 
-    prism()
+    protonp()
         .args(["encode-static", "--input"])
         .arg(&input)
         .arg("--output")
@@ -91,7 +91,7 @@ fn encode_then_decode_round_trips_a_file() {
         .assert()
         .success();
 
-    prism()
+    protonp()
         .args(["decode", "--input"])
         .arg(&packets)
         .arg("--output")
@@ -114,7 +114,7 @@ fn encrypted_round_trip_needs_the_right_key() {
     let packets = dir.path().join("packets");
     let output = dir.path().join("restored.bin");
 
-    prism()
+    protonp()
         .args(["encode-kinetic", "--input"])
         .arg(&input)
         .arg("--output")
@@ -132,13 +132,13 @@ fn encrypted_round_trip_needs_the_right_key() {
         .assert()
         .success();
 
-    prism()
+    protonp()
         .args(["inspect"])
         .arg(packets.join("face-00").join("packet-00000.bin"))
         .assert()
         .stdout(predicate::str::contains("encrypted: true"));
 
-    prism()
+    protonp()
         .args(["decode", "--input"])
         .arg(&packets)
         .arg("--output")
@@ -149,7 +149,7 @@ fn encrypted_round_trip_needs_the_right_key() {
         .failure()
         .code(1);
 
-    prism()
+    protonp()
         .args(["decode", "--input"])
         .arg(&packets)
         .arg("--output")
@@ -168,7 +168,7 @@ fn decode_reports_an_incomplete_transfer() {
     let empty = dir.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
 
-    prism()
+    protonp()
         .args(["decode", "--input"])
         .arg(&empty)
         .arg("--output")
@@ -185,7 +185,7 @@ fn bad_key_file_is_rejected() {
     std::fs::write(&input, b"hello").unwrap();
     let key = write_key(dir.path(), "bad.hex", "not hex");
 
-    prism()
+    protonp()
         .args(["encode-static", "--input"])
         .arg(&input)
         .arg("--output")
@@ -204,7 +204,7 @@ fn encode_kinetic_spreads_packets_across_faces() {
     std::fs::write(&input, vec![0x5Au8; 2048]).unwrap();
     let out = dir.path().join("faces");
 
-    prism()
+    protonp()
         .args(["encode-kinetic", "--input"])
         .arg(&input)
         .arg("--output")

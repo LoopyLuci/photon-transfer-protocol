@@ -1,5 +1,5 @@
 name: Feature request
-about: Suggest a new capability for PRISM
+about: Suggest a new capability for PROTONP
 labels: enhancement
 body:
   - type: markdown
@@ -35,7 +35,7 @@ body:
     id: component
     attributes:
       label: Component
-      description: Which part of PRISM would this feature affect?
+      description: Which part of PROTONP would this feature affect?
       options:
         - Rust core (codec, JNI)
         - Android app (UI, camera)
