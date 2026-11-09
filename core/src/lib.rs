@@ -4,13 +4,13 @@
 //! distribution, zstd compression, AES-256-GCM encryption, SHA-256 integrity
 //! checks, the `protonp` CLI, and the JNI session bridge (see `jni`).
 //!
-//! Not yet implemented: RaptorQ, NB-LDPC inner code, CGG symbol rendering,
-//! and the QR fallback.
+//! Not yet implemented: RaptorQ, NB-LDPC inner code, and CGG symbol rendering.
 
 pub mod cli;
 pub mod codec;
 pub mod hash;
 pub mod jni;
+pub mod qr;
 pub mod session;
 
 /// Crate version, exposed for diagnostics.

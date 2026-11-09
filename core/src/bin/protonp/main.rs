@@ -11,6 +11,8 @@ fn main() {
         Command::EncodeKinetic(args) => commands::encode_kinetic::run(args),
         Command::Decode(args) => commands::decode::run(args),
         Command::Inspect(args) => commands::inspect::run(args),
+        Command::EncodeQr(args) => commands::encode_qr::run(args),
+        Command::DecodeQr(args) => commands::decode_qr::run(args),
         Command::SelfTest => commands::self_test::run(),
     };
 

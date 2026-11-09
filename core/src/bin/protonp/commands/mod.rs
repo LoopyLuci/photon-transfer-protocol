@@ -9,7 +9,9 @@ use protonp_core::codec::{AlphabetMode, Encoder, SessionConfig};
 use serde::Serialize;
 
 pub mod decode;
+pub mod decode_qr;
 pub mod encode_kinetic;
+pub mod encode_qr;
 pub mod encode_static;
 pub mod inspect;
 pub mod self_test;

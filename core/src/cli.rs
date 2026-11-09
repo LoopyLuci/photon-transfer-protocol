@@ -27,6 +27,10 @@ pub enum Command {
     Decode(DecodeArgs),
     /// Print the header fields of one packet file.
     Inspect(InspectArgs),
+    /// Encode a small file into one QR code, saved as a PNG (fallback path).
+    EncodeQr(EncodeQrArgs),
+    /// Read a QR code PNG back into the file it carries.
+    DecodeQr(DecodeQrArgs),
     /// Encode and decode a small payload to check the codec works.
     SelfTest,
 }
@@ -105,6 +109,28 @@ pub struct DecodeArgs {
 pub struct InspectArgs {
     /// Packet file to inspect.
     pub path: PathBuf,
+}
+
+/// Arguments for `encode-qr`.
+#[derive(Args, Debug)]
+pub struct EncodeQrArgs {
+    /// File to encode. Must fit in one QR code (at most `qr::MAX_PAYLOAD` bytes).
+    #[arg(long)]
+    pub input: PathBuf,
+    /// PNG file to write.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+/// Arguments for `decode-qr`.
+#[derive(Args, Debug)]
+pub struct DecodeQrArgs {
+    /// PNG file holding one QR code.
+    #[arg(long)]
+    pub input: PathBuf,
+    /// File to write the recovered data to.
+    #[arg(long)]
+    pub output: PathBuf,
 }
 
 /// Symbol alphabet, as selectable on the command line.

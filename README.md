@@ -104,6 +104,10 @@ protonp encode-kinetic --input file.bin --output ./faces --faces 4
 # Print the header of one packet file
 protonp inspect ./packets/packet-00000.bin
 
+# Put one small file (at most 2917 bytes) into a single QR code PNG
+protonp encode-qr --input note.txt --output note.png
+protonp decode-qr --input note.png --output restored.txt
+
 # Encode and decode a small payload to check the codec
 protonp self-test
 ```
@@ -139,7 +143,8 @@ is not implemented yet, so the packets are not yet scannable by the Android app.
 | AES-256-GCM encryption with a caller-supplied key (`--key-file`) | Implemented; key management is manual |
 | Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; reads and writes the same PTP2 packets as Rust (plain bodies only, checked against Rust golden packets) |
 | RaptorQ | Not implemented (Kotlin adapter only) |
-| CGG symbol rendering, QR fallback | Not implemented |
+| QR fallback: `encode-qr` / `decode-qr`, one code per file (at most 2917 bytes) | Implemented, round-trip tested |
+| CGG symbol rendering | Not implemented; the spec gives 16 shapes and 4–8 colours but not the glyph set |
 | JNI session bridge (`core/src/jni/`) | Implemented for encoder and decoder sessions, version and diagnostics; built for arm64 and packaged; NB-LDPC, RaptorQ and policy calls throw `UnsupportedOperationException` |
 | ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
 | Android app build | Debug APK builds with `libprotonp_core.so` (arm64); unit tests pass, including JNI round trips on the host; not yet run on a device |
