@@ -5,11 +5,13 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.protonp.ot.HiltTestActivity
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
-import io.kotest.core.spec.style.FreeSpec
-import io.kotest.matchers.shouldBe
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
+import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
@@ -21,7 +23,7 @@ import org.junit.runner.RunWith
  */
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
-class HomeScreenTest : FreeSpec({
+class HomeScreenTest {
 
     @get:Rule(order = 0)
     val hiltRule = HiltAndroidRule(this)
@@ -29,9 +31,13 @@ class HomeScreenTest : FreeSpec({
     @get:Rule(order = 1)
     val composeRule = createAndroidComposeRule<HiltTestActivity>()
 
-    beforeSpec { hiltRule.inject() }
+    @Before
+    fun inject() {
+        hiltRule.inject()
+    }
 
-    "shows the single scan action" {
+    @Test
+    fun showsTheSingleScanAction() {
         composeRule.setContent {
             com.protonp.ot.ui.theme.ProtonpTheme {
                 com.protonp.ot.ui.screens.home.HomeScreen(
@@ -44,7 +50,8 @@ class HomeScreenTest : FreeSpec({
         composeRule.onNodeWithText("Scan").assertIsDisplayed()
     }
 
-    "scan action invokes the callback" {
+    @Test
+    fun scanActionInvokesTheCallback() {
         var clicked = false
         composeRule.setContent {
             com.protonp.ot.ui.theme.ProtonpTheme {
@@ -57,6 +64,6 @@ class HomeScreenTest : FreeSpec({
         }
         composeRule.onNodeWithText("Scan").performClick()
         composeRule.waitForIdle()
-        clicked shouldBe true
+        assertTrue(clicked)
     }
-})
+}
