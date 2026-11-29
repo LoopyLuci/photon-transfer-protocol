@@ -100,11 +100,12 @@ class CameraControllerImpl @Inject constructor(
         val fpsRange = chooseFpsRange(capabilities.supportedFpsRanges)
 
         val previewUseCase = Preview.Builder()
+            .setResolutionSelector(CAPTURE_RESOLUTION_SELECTOR)
             .build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
 
         val analysisBuilder = ImageAnalysis.Builder()
-            .setResolutionSelector(ANALYSIS_RESOLUTION_SELECTOR)
+            .setResolutionSelector(CAPTURE_RESOLUTION_SELECTOR)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageRotationEnabled(false)
 
@@ -296,12 +297,17 @@ class CameraControllerImpl @Inject constructor(
     companion object {
         private const val TAG = "CameraController"
 
-        private val ANALYSIS_RESOLUTION_SELECTOR: ResolutionSelector =
+        /**
+         * Highest resolution the scan needs: 4K when the device offers it,
+         * otherwise the closest lower size. Preview and analysis share it so the
+         * live view shows the same detail the decoder reads.
+         */
+        private val CAPTURE_RESOLUTION_SELECTOR: ResolutionSelector =
             ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
-                        android.util.Size(1280, 720),
-                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        android.util.Size(3840, 2160),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
                     ),
                 )
                 .build()

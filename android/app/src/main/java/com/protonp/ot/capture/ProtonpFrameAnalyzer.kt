@@ -1,18 +1,22 @@
 package com.protonp.ot.capture
 
+import com.protonp.ot.codec.CodecBridge
 import com.protonp.ot.core.ProtonpConstants
 import com.protonp.ot.core.ProtonpError
 import com.protonp.ot.core.ProtonpLogger
+import com.protonp.ot.core.ProtonpNativeLibrary
 import com.protonp.ot.core.ProtonpResult
 import com.protonp.ot.ml.ChannelFeatureVector
 import com.protonp.ot.data.model.DecodedTile
 import com.protonp.ot.data.model.FrameData
 import com.protonp.ot.ml.MlBridge
+import com.protonp.ot.ml.model.DecodabilityScore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.nio.ByteBuffer
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,12 +41,16 @@ import javax.inject.Singleton
 @Singleton
 class ProtonpFrameAnalyzer @Inject constructor(
     private val mlBridge: MlBridge,
+    private val codec: CodecBridge,
     private val frameConverter: FrameConverter,
     private val rollingShutter: RollingShutterEstimator,
     private val logger: ProtonpLogger,
 ) : FrameAnalyzer {
 
     private val decoderSemaphore = Semaphore(ProtonpConstants.MAX_CONCURRENT_DECODERS)
+
+    /** Reused RGBA buffer for the native photo decoder; see [analyzePhoto]. */
+    private var rgbaScratch = ByteArray(0)
 
     @Volatile
     private var tileSink: TileSink? = null
@@ -55,6 +63,9 @@ class ProtonpFrameAnalyzer @Inject constructor(
         runCatching {
             val bitmap = frameConverter.toBitmap(frame.imageProxy, frame.rotationDegrees)
             try {
+                if (ProtonpNativeLibrary.isAvailable) {
+                    return@runCatching analyzePhoto(frame, bitmap)
+                }
                 val oracleInput = frameConverter.scaleForOracle(bitmap)
                 val decodability = try {
                     mlBridge.scoreDecodability(oracleInput).getOrThrow()
@@ -115,6 +126,50 @@ class ProtonpFrameAnalyzer @Inject constructor(
                 )
             },
         )
+
+    /**
+     * Reads the tile in the frame with the native photo decoder. That path needs
+     * no models, so it runs whenever the native core loads. The decodability
+     * score reports whether a tile was read.
+     */
+    private suspend fun analyzePhoto(frame: FrameData, bitmap: android.graphics.Bitmap): FrameAnalysisResult {
+        // Frames arrive one at a time on the analyzer thread, so one scratch
+        // buffer serves every frame. Allocating a new one per frame would churn
+        // tens of megabytes at 4K.
+        if (rgbaScratch.size != bitmap.byteCount) rgbaScratch = ByteArray(bitmap.byteCount)
+        bitmap.copyPixelsToBuffer(ByteBuffer.wrap(rgbaScratch))
+        val startedNanos = System.nanoTime()
+        val packet = codec.decodePhotoTile(rgbaScratch, bitmap.width, bitmap.height)
+        val elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000
+        val outcome = if (packet != null) "tile read" else "no tile"
+        logger.d(TAG, "Photo decode ${bitmap.width}x${bitmap.height} in $elapsedMs ms: $outcome")
+        val decoded = packet?.let {
+            DecodedTile(
+                tileId = 0,
+                packetBytes = it,
+                symbolConfidence = 1f,
+                wasErrorCorrected = false,
+                capturedAtEpochMs = System.currentTimeMillis(),
+            )
+        }
+        val decodability = DecodabilityScore(
+            score = if (decoded != null) 1f else 0f,
+            blurEstimateSigmaPx = 0f,
+            contrastEstimate = 0f,
+            occlusionEstimate = 0f,
+        )
+        decoded?.let { tileSink?.onTileDecoded(it) }
+        return FrameAnalysisResult(
+            decodedTiles = listOfNotNull(decoded),
+            channelFeatures = buildChannelFeatures(
+                frame,
+                decodability,
+                erasureRate = if (decoded != null) 0f else 1f,
+            ),
+            decodability = decodability,
+            detections = if (decoded != null) 1 else 0,
+        )
+    }
 
     /**
      * Processes a single detection. Returns null when any stage fails;

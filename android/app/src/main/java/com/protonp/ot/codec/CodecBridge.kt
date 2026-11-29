@@ -45,6 +45,12 @@ interface CodecBridge {
      * available via [takeReconstructedFile].
      */
     fun ingestPacket(handle: Long, packetBytes: ByteArray): Boolean
+
+    /**
+     * Reads the tile in an RGBA photo of a screen and returns the packet it
+     * carries, or null when the photo holds no readable tile.
+     */
+    fun decodePhotoTile(rgba: ByteArray, width: Int, height: Int): ByteArray?
     fun takeReconstructedFile(handle: Long): ByteArray?
     fun packetsCollected(handle: Long): Int
     fun packetsRequired(handle: Long): Int
