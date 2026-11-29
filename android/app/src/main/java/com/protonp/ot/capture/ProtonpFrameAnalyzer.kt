@@ -2,6 +2,7 @@ package com.protonp.ot.capture
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.protonp.ot.BuildConfig
 import com.protonp.ot.codec.CodecBridge
 import com.protonp.ot.core.ProtonpConstants
 import com.protonp.ot.core.ProtonpError
@@ -180,7 +181,9 @@ class ProtonpFrameAnalyzer @Inject constructor(
     }
 
     // TEMP-CAL: writes an unreadable frame to the app cache every 5 s, for calibration.
+    // Debug builds only. Release builds return before any file is written.
     private fun dumpFrameIfDue(bitmap: Bitmap) {
+        if (!BuildConfig.DEBUG) return
         val now = System.currentTimeMillis()
         if (now - lastDumpMillis < 5_000L) return
         lastDumpMillis = now
