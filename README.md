@@ -155,9 +155,16 @@ bytes, interleaved byte by byte across codewords so a burst of bad cells is
 shared between them. Version 1 tiles (magic `CGG1`, 32 check bytes, no
 interleaving) still decode.
 
-Version 2 replaces the star with a diamond. The palette is unchanged. The body
-check byte default (`DEFAULT_BODY_PARITY` in `core/src/cgg.rs`) is provisional:
-it covers the worst codeword measured on one real Dense64 tile, with margin.
+Version 2 replaces the star with a diamond. The palette is unchanged, with all
+eight colours kept. The body check byte default (`DEFAULT_BODY_PARITY` in
+`core/src/cgg.rs`) is 64 and is approved, but it is still to be re-derived from
+more device frames. It covers the worst codeword measured on one real Dense64
+tile with a 2.3× margin.
+
+Measured weak pair: on device captures of Dense64 tiles, green is read as black,
+about 30 cells per frame. If later frames confirm it, the fix is to choose the
+four Dense64 colours for camera separation. That is a palette decision and goes
+to the user.
 
 The glyph outlines and colour values are not fixed by the spec, so they are
 defined in `core/src/cgg.rs` (`SHAPES`, `PALETTE`, `Shape::contains`). Changing
