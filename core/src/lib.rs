@@ -14,6 +14,8 @@ pub mod codec;
 pub mod hash;
 pub mod jni;
 pub mod qr;
+pub mod rs;
+pub mod scan;
 pub mod session;
 pub mod tiles;
 

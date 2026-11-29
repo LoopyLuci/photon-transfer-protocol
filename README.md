@@ -142,17 +142,27 @@ CGG tiles, so the Android app cannot scan them yet.
 
 ### CGG tiles
 
-A tile is a 100 × 100 grid of 12 px cells, 1200 × 1200 px. Each cell holds one
-glyph: the low four bits pick one of 16 shapes and the high bits pick a palette
-colour. Dense64 uses colours 0–3 (6 bits per cell). DensePlus128 uses colours
-0–7 (7 bits). The first 55 cells always use Dense64 and carry the header: magic,
-mode, payload length and SHA-256.
+A tile is a 64 × 64 grid of 16 px cells, 1024 × 1024 px, with a solid black 2 × 2
+fiducial in each corner. Each cell holds one glyph: the low four bits pick one of
+16 shapes and the high bits pick a palette colour. Dense64 uses colours 0–3
+(6 bits per cell). DensePlus128 uses colours 0–7 (7 bits).
 
-The spec gives the shape and colour counts but not the glyph outlines or colour
-values, so those are our defaults. They are in `core/src/cgg.rs` (`SHAPES`,
-`PALETTE`, `Shape::contains`). Changing any of them changes the optical format,
-so a tile made with one set does not read with another. Run `protonp glyph-sheet`
-to see the current set.
+Version 2 (written by `encode-tile`) has a header of 42 bytes: magic `CGG`,
+version byte `2`, mode, body check bytes, payload length and SHA-256. The header
+is protected by RS(58, 42) and carried in the first 78 cells at Dense64. The body
+is a run of 255-byte Reed–Solomon codewords, each with the header's body check
+bytes, interleaved byte by byte across codewords so a burst of bad cells is
+shared between them. Version 1 tiles (magic `CGG1`, 32 check bytes, no
+interleaving) still decode.
+
+Version 2 replaces the star with a diamond. The palette is unchanged. The body
+check byte default (`DEFAULT_BODY_PARITY` in `core/src/cgg.rs`) is provisional:
+it covers the worst codeword measured on one real Dense64 tile, with margin.
+
+The glyph outlines and colour values are not fixed by the spec, so they are
+defined in `core/src/cgg.rs` (`SHAPES`, `PALETTE`, `Shape::contains`). Changing
+any of them changes the optical format, so a tile made with one set does not
+read with another. Run `protonp glyph-sheet` to see the current set.
 
 ## Status
 

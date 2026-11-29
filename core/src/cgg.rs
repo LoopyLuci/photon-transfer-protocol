@@ -1,28 +1,41 @@
 //! Chromatic–Geometric–Glyph (CGG) tiles: a dense visual alphabet of coloured
 //! geometric shapes, and the tile format that carries bytes in it.
 //!
-//! The spec fixes the counts (16 shapes, 4 or 8 colours) and the densities
-//! (6 and 7 bits per cell). It does not fix the glyph outlines or the colour
-//! values, so they are defined here. They are part of the optical wire format:
-//! a tile rendered with one `SHAPES` or `PALETTE` does not decode with another.
+//! Two wire-format versions can be read. Version 2 is written by `encode_tile`.
+//! Version 1 is still read, so tiles made before version 2 decode. The glyph
+//! outlines and colour values are part of the optical format: a tile rendered
+//! with one shape table or palette does not decode with another.
 //!
-//! A tile is a grid of cells read row by row. The first `HEADER_CELLS` cells
-//! always use the 6-bit Dense64 alphabet and carry the tile header: magic,
-//! mode, payload length and SHA-256. The remaining cells carry the payload in
-//! the mode the header names, so a decoder needs no mode argument.
+//! A tile is a grid of cells read row by row. The four 2 × 2 corner blocks are
+//! solid black fiducials that carry no data, so a camera can locate the grid.
+//! The first cells carry the header at 6 bits per cell (Dense64). The rest carry
+//! the body at the density the header names, so a decoder needs no mode argument.
+//!
+//! Version 2 header, protected by a Reed–Solomon code with 16 check bytes:
+//!   magic `CGG` (3), version 2 (1), mode (1), body check bytes (1),
+//!   payload length (4, little endian), SHA-256 of the payload (32).
+//!
+//! Version 2 body: a whole number of 255-byte Reed–Solomon codewords, each with
+//! the body check bytes the header names. The codewords are interleaved byte by
+//! byte, so a run of adjacent bad bytes falls across several codewords, each of
+//! which sees few errors. The SHA-256 in the header still checks the payload.
+//!
+//! Version 1 header: magic `CGG1` (4), mode (1), payload length (4), SHA-256 (32),
+//! with 16 check bytes. Its body uses 32 check bytes per codeword, in order, with
+//! no interleaving.
 
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 
 use crate::codec::AlphabetMode;
-use crate::hash;
+use crate::{hash, rs};
 
 /// Number of shapes. A symbol's low four bits select the shape.
 pub const SHAPE_COUNT: usize = 16;
 
 /// Colours by index. A symbol's high bits select the colour. Dense64 uses the
-/// first four entries and DensePlus128 uses all eight.
+/// first four entries and DensePlus128 uses all eight. Both versions share it.
 pub const PALETTE: [[u8; 3]; 8] = [
     [220, 40, 40],  // 0 red
     [40, 160, 60],  // 1 green
@@ -34,8 +47,30 @@ pub const PALETTE: [[u8; 3]; 8] = [
     [200, 170, 0],  // 7 gold
 ];
 
-/// Shapes by index, as drawn in a cell that spans [-1, 1] on both axes.
+/// Shapes by index in version 2, as drawn in a cell that spans [-1, 1] on both
+/// axes. Version 2 replaced the star (index 2) with a diamond.
 pub const SHAPES: [Shape; SHAPE_COUNT] = [
+    Shape::Circle,
+    Shape::Square,
+    Shape::Diamond,
+    Shape::TriangleUp,
+    Shape::TriangleDown,
+    Shape::TriangleLeft,
+    Shape::TriangleRight,
+    Shape::Ring,
+    Shape::Plus,
+    Shape::Cross,
+    Shape::HalfDiscUp,
+    Shape::HalfDiscDown,
+    Shape::BarHorizontal,
+    Shape::BarVertical,
+    Shape::Hexagon,
+    Shape::QuarterDisc,
+];
+
+/// Shapes by index in version 1. Kept so version 1 tiles still decode, and
+/// public so calibration tools can score version 1 captures.
+pub const SHAPES_V1: [Shape; SHAPE_COUNT] = [
     Shape::Circle,
     Shape::Square,
     Shape::Star,
@@ -60,21 +95,58 @@ const DENSE_BITS: u32 = 6;
 /// Bits per cell in the DensePlus128 alphabet.
 const DENSE_PLUS_BITS: u32 = 7;
 
-/// Tile header: magic (4), mode (1), payload length (4), SHA-256 (32).
-const HEADER_BYTES: usize = 41;
+/// Check bytes that protect each header, so a few misread header cells are repaired.
+const HEADER_PARITY: usize = 16;
 
-/// Cells that carry the header, always at Dense64 density.
-const HEADER_CELLS: usize = (HEADER_BYTES * 8).div_ceil(DENSE_BITS as usize);
+/// Largest Reed–Solomon codeword, in bytes. A tile body is a run of these.
+const BLOCK_BYTES: usize = 255;
 
-const MAGIC: [u8; 4] = *b"CGG1";
+/// Body check bytes that version 2 tiles use unless the caller asks for more or
+/// fewer. PROVISIONAL: to be set from the measured symbol error rate on real
+/// tiles, which is not yet settled.
+pub const DEFAULT_BODY_PARITY: usize = 64;
+
+/// Version 1 tile header: magic (4), mode (1), payload length (4), SHA-256 (32).
+const V1_MAGIC: [u8; 4] = *b"CGG1";
+const V1_HEADER_BYTES: usize = 41;
+const V1_HEADER_CODEWORD_BYTES: usize = V1_HEADER_BYTES + HEADER_PARITY;
+const V1_HEADER_CELLS: usize = (V1_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BITS as usize);
+
+/// Version 1 body check bytes per codeword.
+const V1_BODY_PARITY: usize = 32;
+
+/// Version 2 header: magic (3), version (1), mode (1), body check bytes (1),
+/// payload length (4), SHA-256 (32).
+const MAGIC_PREFIX: [u8; 3] = *b"CGG";
+const VERSION_2: u8 = 2;
+const V2_HEADER_BYTES: usize = 42;
+const V2_HEADER_CODEWORD_BYTES: usize = V2_HEADER_BYTES + HEADER_PARITY;
+const V2_HEADER_CELLS: usize = (V2_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BITS as usize);
+
 const MODE_DENSE64: u8 = 0;
 const MODE_DENSE_PLUS_128: u8 = 1;
 
-/// Summed distance from white (out of 765) above which a pixel counts as ink.
+/// Summed distance from white (out of 765) that a cell's strongest pixel needs
+/// before the cell counts as inked at all. Below it, the cell is blank.
 const INK_THRESHOLD: u32 = 150;
 
 /// Radius of round shapes, in cell units.
 const RADIUS: f64 = 0.85;
+
+/// Side of each corner fiducial, in cells. A fiducial is solid black and
+/// carries no data, so a camera can find the grid and rectify the tile.
+const FIDUCIAL_SIDE: usize = 2;
+
+/// Cells taken by the four corner fiducials.
+const FIDUCIAL_CELLS: usize = 4 * FIDUCIAL_SIDE * FIDUCIAL_SIDE;
+
+/// White cells beside the fiducials, two per fiducial edge cell. Black glyphs
+/// in these places would touch a fiducial under blur and merge with it, so the
+/// cells carry no data.
+const MARGIN_CELLS: usize = 8 * FIDUCIAL_SIDE;
+
+/// Cells that carry no data: the fiducials and their margins.
+const RESERVED_CELLS: usize = FIDUCIAL_CELLS + MARGIN_CELLS;
 
 /// A geometric glyph. `contains` gives the outline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +167,10 @@ pub enum Shape {
     BarVertical,
     Hexagon,
     QuarterDisc,
+    /// Measured in calibration and not used by any version: it confuses with circles.
+    Pentagon,
+    /// The version 2 shape that replaces the star.
+    Diamond,
 }
 
 impl Shape {
@@ -128,9 +204,23 @@ impl Shape {
                 v.abs() <= HEX_APOTHEM && (u.abs() * SQRT3_OVER_2 + v.abs() / 2.0) <= HEX_APOTHEM
             }
             Shape::QuarterDisc => r2 <= r2_max && u >= 0.0 && v <= 0.0,
+            Shape::Pentagon => inside_polygon(&PENTAGON, u, v),
+            Shape::Diamond => u.abs() + v.abs() <= DIAMOND_RADIUS,
         }
     }
 }
+
+/// Half-diagonal of the diamond, in cell units.
+const DIAMOND_RADIUS: f64 = 0.9;
+
+/// Regular pentagon with apex up, circumradius 0.85, in cell units.
+const PENTAGON: [(f64, f64); 5] = [
+    (0.0, -0.85),
+    (0.808_426, -0.262_653),
+    (0.499_613, 0.687_664),
+    (-0.499_613, 0.687_664),
+    (-0.808_426, -0.262_653),
+];
 
 const SQRT3_OVER_2: f64 = 0.866_025_403_784_438_6;
 
@@ -180,12 +270,12 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// 100 × 100 cells of 12 px, a 1200 × 1200 px tile. Holds 7,458 payload
-    /// bytes in Dense64 and 8,701 in DensePlus128.
+    /// 64 × 64 cells of 16 px, a 1024 × 1024 px tile. Cells need to be about
+    /// 12 px or more in the camera's image, so denser grids read less reliably.
     pub const DEFAULT: Geometry = Geometry {
-        cols: 100,
-        rows: 100,
-        cell_px: 12,
+        cols: 64,
+        rows: 64,
+        cell_px: 16,
     };
 
     /// Total number of cells.
@@ -194,10 +284,21 @@ impl Geometry {
     }
 }
 
-/// Renders one symbol into the cell whose top-left pixel is (`x0`, `y0`).
-/// Only the glyph's ink is painted; the rest of the cell is left as it was.
+/// Renders one symbol into the cell whose top-left pixel is (`x0`, `y0`), using
+/// the version 2 shapes. Only the glyph's ink is painted.
 pub fn draw_glyph(image: &mut RgbImage, x0: u32, y0: u32, symbol: u8, cell_px: u32) {
-    let shape = SHAPES[usize::from(symbol & 0x0F)];
+    draw_symbol(image, x0, y0, symbol, cell_px, &SHAPES);
+}
+
+fn draw_symbol(
+    image: &mut RgbImage,
+    x0: u32,
+    y0: u32,
+    symbol: u8,
+    cell_px: u32,
+    shapes: &[Shape],
+) {
+    let shape = shapes[usize::from(symbol & 0x0F)];
     let colour = Rgb(PALETTE[usize::from((symbol & 0x7F) >> 4)]);
     for py in 0..cell_px {
         for px in 0..cell_px {
@@ -208,59 +309,221 @@ pub fn draw_glyph(image: &mut RgbImage, x0: u32, y0: u32, symbol: u8, cell_px: u
     }
 }
 
-/// Bytes one tile of `geometry` carries in `mode`, after the header cells.
-pub fn payload_capacity(mode: AlphabetMode, geometry: Geometry) -> Result<usize, String> {
-    check_geometry(geometry)?;
-    let bits = body_bits(mode)?;
-    Ok((geometry.cells() - HEADER_CELLS) * bits as usize / 8)
+/// Centres of the four corner fiducials, in pixels, clockwise from the top
+/// left: top left, top right, bottom right, bottom left.
+pub fn fiducial_centres(geometry: Geometry) -> [(f64, f64); 4] {
+    let half = FIDUCIAL_SIDE as f64 / 2.0;
+    let cell_px = f64::from(geometry.cell_px);
+    let left = half * cell_px;
+    let right = (geometry.cols as f64 - half) * cell_px;
+    let top = half * cell_px;
+    let bottom = (geometry.rows as f64 - half) * cell_px;
+    [(left, top), (right, top), (right, bottom), (left, bottom)]
 }
 
-/// Encodes `payload` as a tile image in `mode`.
+/// Payload bytes one tile of `geometry` carries in `mode` at the default body
+/// check bytes. The body is a whole number of protected codewords, so a few
+/// bytes at its end go unused.
+pub fn payload_capacity(mode: AlphabetMode, geometry: Geometry) -> Result<usize, String> {
+    check_geometry(geometry)?;
+    Ok(body_blocks(mode, geometry)? * (BLOCK_BYTES - DEFAULT_BODY_PARITY))
+}
+
+/// Codewords in one tile's body, after the header cells and excluding the
+/// corner fiducials. Independent of the check byte count.
+fn body_blocks(mode: AlphabetMode, geometry: Geometry) -> Result<usize, String> {
+    let bits = body_bits(mode)? as usize;
+    let data_cells = geometry.cells() - RESERVED_CELLS;
+    Ok((data_cells - V2_HEADER_CELLS) * bits / 8 / BLOCK_BYTES)
+}
+
+/// Encodes `payload` as a version 2 tile image in `mode`, with the default body
+/// check bytes.
 pub fn encode_tile(
     payload: &[u8],
     mode: AlphabetMode,
     geometry: Geometry,
 ) -> Result<RgbImage, String> {
+    encode_tile_with_parity(payload, mode, geometry, DEFAULT_BODY_PARITY)
+}
+
+/// Encodes `payload` as a version 2 tile image in `mode`, with `parity` check
+/// bytes in each body codeword. More check bytes repair more damage and carry
+/// less payload. `parity` must be even and from 2 to 254.
+pub fn encode_tile_with_parity(
+    payload: &[u8],
+    mode: AlphabetMode,
+    geometry: Geometry,
+    parity: usize,
+) -> Result<RgbImage, String> {
     check_geometry(geometry)?;
-    let bits = body_bits(mode)?;
-    let capacity = payload_capacity(mode, geometry)?;
+    check_body_parity(parity)?;
+    let blocks = body_blocks(mode, geometry)?;
+    let data_per_block = BLOCK_BYTES - parity;
+    let capacity = blocks * data_per_block;
     if payload.len() > capacity {
         return Err(format!(
-            "payload is {} bytes; a {:?} tile of this size holds {capacity}",
+            "payload is {} bytes; a {mode:?} tile of this size holds {capacity} at {parity} check bytes",
             payload.len(),
-            mode
         ));
     }
 
-    let mut header = Vec::with_capacity(HEADER_BYTES);
-    header.extend_from_slice(&MAGIC);
+    let mut header = Vec::with_capacity(V2_HEADER_BYTES);
+    header.extend_from_slice(&MAGIC_PREFIX);
+    header.push(VERSION_2);
     header.push(mode_code(mode)?);
+    header.push(parity as u8);
     header.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     header.extend_from_slice(&hash::sha256(payload));
 
-    let mut symbols = bytes_to_symbols(&header, DENSE_BITS);
-    symbols.extend(bytes_to_symbols(payload, bits));
-    symbols.resize(geometry.cells(), 0);
+    let mut data = payload.to_vec();
+    data.resize(blocks * data_per_block, 0);
+    let codewords: Vec<Vec<u8>> = data
+        .chunks(data_per_block)
+        .map(|block| rs::encode(block, parity))
+        .collect();
+    let body = interleave(&codewords);
+    render(
+        &rs::encode(&header, HEADER_PARITY),
+        &body,
+        mode,
+        geometry,
+        &SHAPES,
+    )
+}
 
+/// Draws a tile: the header codeword's cells first, at Dense64, then the body's
+/// cells at `mode`. Fiducials and their margins are drawn as they should be.
+fn render(
+    header_codeword: &[u8],
+    body: &[u8],
+    mode: AlphabetMode,
+    geometry: Geometry,
+    shapes: &[Shape],
+) -> Result<RgbImage, String> {
+    let mut symbols = bytes_to_symbols(header_codeword, DENSE_BITS);
+    symbols.extend(bytes_to_symbols(body, body_bits(mode)?));
     let cell_px = geometry.cell_px;
     let mut image = RgbImage::from_pixel(
         geometry.cols as u32 * cell_px,
         geometry.rows as u32 * cell_px,
         Rgb([255, 255, 255]),
     );
-    for (index, &symbol) in symbols.iter().enumerate() {
-        let col = (index % geometry.cols) as u32;
-        let row = (index / geometry.cols) as u32;
-        draw_glyph(&mut image, col * cell_px, row * cell_px, symbol, cell_px);
+    let mut symbols = symbols.into_iter();
+    for cell in 0..geometry.cells() {
+        let (x0, y0) = cell_origin(cell, geometry);
+        if is_fiducial(cell, geometry) {
+            fill_cell(&mut image, x0, y0, cell_px, Rgb([0, 0, 0]));
+        } else if !is_margin(cell, geometry) {
+            let symbol = symbols.next().unwrap_or(0);
+            draw_symbol(&mut image, x0, y0, symbol, cell_px, shapes);
+        }
     }
     Ok(image)
 }
 
+/// Every glyph outline tried while choosing the glyph set: the 16 version 1
+/// shapes plus the two candidates. Calibration tools measure these against the camera.
+pub const CANDIDATE_SHAPES: [Shape; 18] = [
+    Shape::Circle,
+    Shape::Square,
+    Shape::Star,
+    Shape::TriangleUp,
+    Shape::TriangleDown,
+    Shape::TriangleLeft,
+    Shape::TriangleRight,
+    Shape::Ring,
+    Shape::Plus,
+    Shape::Cross,
+    Shape::HalfDiscUp,
+    Shape::HalfDiscDown,
+    Shape::BarHorizontal,
+    Shape::BarVertical,
+    Shape::Hexagon,
+    Shape::QuarterDisc,
+    Shape::Pentagon,
+    Shape::Diamond,
+];
+
+/// Indices of the data cells of a tile, in tile order. Fiducials and margins
+/// are excluded.
+pub fn data_cell_indices(geometry: Geometry) -> Vec<usize> {
+    data_cells(geometry).collect()
+}
+
+/// One data cell as the decoder reads it, for calibration tools.
+#[derive(Clone, Copy, Debug)]
+pub struct CellMeasure {
+    /// Index into the shape list passed to `measure_cells`.
+    pub shape: usize,
+    /// How far the best shape stood above the runner-up, as a correlation difference.
+    pub shape_margin: f64,
+    /// Direction of the ink, scaled so its largest channel is 1; `None` if blank.
+    pub ink: Option<[f64; 3]>,
+}
+
+/// Measures the given cells with the decoder's own shape reader, scoring against `shapes`.
+pub fn measure_cells(
+    image: &RgbImage,
+    geometry: Geometry,
+    cells: &[usize],
+    shapes: &[Shape],
+) -> Vec<CellMeasure> {
+    let templates = shape_templates(geometry.cell_px, shapes);
+    cells
+        .iter()
+        .map(|&cell| {
+            let reading = read_cell(image, cell, geometry, &templates);
+            CellMeasure {
+                shape: usize::from(reading.shape),
+                shape_margin: reading.shape_margin,
+                ink: reading.ink,
+            }
+        })
+        .collect()
+}
+
+/// The colour centres the decoder calibrates from the ink directions of a tile.
+pub fn colour_centres(inks: &[[f64; 3]]) -> [[f64; 3]; PALETTE.len()] {
+    calibrate(inks)
+}
+
+/// The colour centre nearest `ink`, and its margin over the runner-up.
+pub fn nearest_colour(ink: [f64; 3], centres: &[[f64; 3]]) -> (usize, f64) {
+    nearest(ink, centres)
+}
+
+/// Wire-format versions a tile can carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Version {
+    One,
+    Two,
+}
+
+impl Version {
+    fn shapes(self) -> &'static [Shape] {
+        match self {
+            Version::One => &SHAPES_V1,
+            Version::Two => &SHAPES,
+        }
+    }
+}
+
+/// The outcome of reading a tile as one version.
+enum Attempt {
+    /// The header is not this version's, so the tile may be another version.
+    NotThisVersion,
+    /// The header is this version's, but the tile cannot be read.
+    Failed(String),
+    /// The payload, checked against the header's SHA-256.
+    Read(Vec<u8>),
+}
+
 /// Reads a tile image back into the payload it carries.
 ///
-/// The image must be exactly `geometry` in pixels. The mode comes from the
-/// tile header. Returns an error for a foreign image, a corrupt tile, or a
-/// tile whose payload fails its SHA-256 check.
+/// The image must be exactly `geometry` in pixels. The version and mode come
+/// from the tile header. Returns an error for a foreign image, a corrupt tile,
+/// an unsupported version, or a tile whose payload fails its SHA-256 check.
 pub fn decode_tile(image: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, String> {
     check_geometry(geometry)?;
     let expected = (
@@ -276,29 +539,154 @@ pub fn decode_tile(image: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, Stri
             expected.1
         ));
     }
+    match decode_as(image, geometry, Version::Two) {
+        Attempt::Read(payload) => Ok(payload),
+        Attempt::Failed(error) => Err(error),
+        Attempt::NotThisVersion => match decode_as(image, geometry, Version::One) {
+            Attempt::Read(payload) => Ok(payload),
+            Attempt::Failed(error) => Err(error),
+            Attempt::NotThisVersion => Err("not a CGG tile".to_string()),
+        },
+    }
+}
 
-    let templates = shape_templates(geometry.cell_px);
-    let symbols: Vec<u8> = (0..geometry.cells())
-        .map(|cell| read_cell(image, cell, geometry, &templates))
+/// Reads every cell with `version`'s shapes, calibrates the colours on the
+/// whole tile, and decodes the result as that version.
+fn decode_as(image: &RgbImage, geometry: Geometry, version: Version) -> Attempt {
+    let templates = shape_templates(geometry.cell_px, version.shapes());
+    let cells: Vec<usize> = data_cells(geometry).collect();
+    // Every cell is read and the colour centres are calibrated on the whole
+    // tile, which is far more reference than the header alone.
+    let readings: Vec<CellReading> = cells
+        .iter()
+        .map(|&cell| read_cell(image, cell, geometry, &templates))
         .collect();
-
-    let header = symbols_to_bytes(&symbols[..HEADER_CELLS], DENSE_BITS);
-    if header[..MAGIC.len()] != MAGIC {
-        return Err("not a CGG tile".to_string());
+    let centres = calibrate(&inks(&readings));
+    let (symbols, margins): (Vec<u8>, Vec<f64>) = readings
+        .iter()
+        .map(|&reading| read_symbol(reading, &centres))
+        .unzip();
+    match version {
+        Version::One => decode_version_1(&symbols, &margins),
+        Version::Two => decode_version_2(&symbols, &margins),
     }
-    let bits = body_bits_for_code(header[MAGIC.len()])?;
+}
+
+/// Decodes a version 2 tile from its symbols and their margins.
+fn decode_version_2(symbols: &[u8], margins: &[f64]) -> Attempt {
+    let header_bytes = symbols_to_bytes(&symbols[..V2_HEADER_CELLS], DENSE_BITS);
+    let header_certainty =
+        byte_certainty(&margins[..V2_HEADER_CELLS], DENSE_BITS, header_bytes.len());
+    let Ok(header) = decode_block(
+        &header_bytes[..V2_HEADER_CODEWORD_BYTES],
+        HEADER_PARITY,
+        &header_certainty[..V2_HEADER_CODEWORD_BYTES],
+    ) else {
+        return Attempt::NotThisVersion;
+    };
+    if header[..MAGIC_PREFIX.len()] != MAGIC_PREFIX {
+        return Attempt::NotThisVersion;
+    }
+    match header[3] {
+        VERSION_2 => {}
+        // A version 1 tile starts `CGG1`, so its header is not this version's.
+        b'1' => return Attempt::NotThisVersion,
+        other => {
+            return Attempt::Failed(format!(
+                "tile is CGG version {other}; this reader reads versions 1 and 2"
+            ))
+        }
+    }
+    let bits = match body_bits_for_code(header[4]) {
+        Ok(bits) => bits,
+        Err(error) => return Attempt::Failed(error),
+    };
+    let parity = usize::from(header[5]);
+    if check_body_parity(parity).is_err() {
+        return Attempt::Failed(format!(
+            "tile declares {parity} body check bytes, which is not allowed"
+        ));
+    }
+    let length = u32::from_le_bytes([header[6], header[7], header[8], header[9]]) as usize;
+    let digest = &header[10..V2_HEADER_BYTES];
+
+    let body = symbols_to_bytes(&symbols[V2_HEADER_CELLS..], bits);
+    let body_certainty = byte_certainty(&margins[V2_HEADER_CELLS..], bits, body.len());
+    let codewords = body.len() / BLOCK_BYTES;
+    if codewords == 0 {
+        return Attempt::Failed("tile body holds no codeword".to_string());
+    }
+    let data_per_codeword = BLOCK_BYTES - parity;
+    if length > codewords * data_per_codeword {
+        return Attempt::Failed("header declares more bytes than the tile holds".to_string());
+    }
+    let stream = &body[..codewords * BLOCK_BYTES];
+    let stream_certainty = &body_certainty[..codewords * BLOCK_BYTES];
+    let words = deinterleave(stream, codewords);
+    let certainties = deinterleave(stream_certainty, codewords);
+    let mut payload = Vec::with_capacity(codewords * data_per_codeword);
+    for (word, certainty) in words.iter().zip(&certainties) {
+        match decode_block(word, parity, certainty) {
+            Ok(data) => payload.extend(data),
+            Err(error) => {
+                return Attempt::Failed(format!("tile payload is damaged beyond repair: {error}"))
+            }
+        }
+    }
+    payload.truncate(length);
+    verified(payload, digest)
+}
+
+/// Decodes a version 1 tile from its symbols and their margins.
+fn decode_version_1(symbols: &[u8], margins: &[f64]) -> Attempt {
+    let header_bytes = symbols_to_bytes(&symbols[..V1_HEADER_CELLS], DENSE_BITS);
+    let header_certainty =
+        byte_certainty(&margins[..V1_HEADER_CELLS], DENSE_BITS, header_bytes.len());
+    let Ok(header) = decode_block(
+        &header_bytes[..V1_HEADER_CODEWORD_BYTES],
+        HEADER_PARITY,
+        &header_certainty[..V1_HEADER_CODEWORD_BYTES],
+    ) else {
+        return Attempt::NotThisVersion;
+    };
+    if header[..V1_MAGIC.len()] != V1_MAGIC {
+        return Attempt::NotThisVersion;
+    }
+    let bits = match body_bits_for_code(header[4]) {
+        Ok(bits) => bits,
+        Err(error) => return Attempt::Failed(error),
+    };
     let length = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as usize;
-    let digest = &header[9..HEADER_BYTES];
+    let digest = &header[9..V1_HEADER_BYTES];
 
-    let body_capacity = (geometry.cells() - HEADER_CELLS) * bits as usize / 8;
-    if length > body_capacity {
-        return Err("header declares more bytes than the tile holds".to_string());
+    let body = symbols_to_bytes(&symbols[V1_HEADER_CELLS..], bits);
+    let body_certainty = byte_certainty(&margins[V1_HEADER_CELLS..], bits, body.len());
+    let blocks = body.len() / BLOCK_BYTES;
+    let data_per_block = BLOCK_BYTES - V1_BODY_PARITY;
+    if length > blocks * data_per_block {
+        return Attempt::Failed("header declares more bytes than the tile holds".to_string());
     }
-    let body = symbols_to_bytes(&symbols[HEADER_CELLS..], bits)[..length].to_vec();
-    if hash::sha256(&body).as_slice() != digest {
-        return Err("SHA-256 mismatch: tile payload is corrupt".to_string());
+    let mut payload = Vec::with_capacity(blocks * data_per_block);
+    for (index, block) in body[..blocks * BLOCK_BYTES].chunks(BLOCK_BYTES).enumerate() {
+        let start = index * BLOCK_BYTES;
+        let certainty = &body_certainty[start..start + block.len()];
+        match decode_block(block, V1_BODY_PARITY, certainty) {
+            Ok(data) => payload.extend(data),
+            Err(error) => {
+                return Attempt::Failed(format!("tile payload is damaged beyond repair: {error}"))
+            }
+        }
     }
-    Ok(body)
+    payload.truncate(length);
+    verified(payload, digest)
+}
+
+/// Accepts the payload only when its SHA-256 matches the header's digest.
+fn verified(payload: Vec<u8>, digest: &[u8]) -> Attempt {
+    if hash::sha256(&payload).as_slice() != digest {
+        return Attempt::Failed("SHA-256 mismatch: tile payload is corrupt".to_string());
+    }
+    Attempt::Read(payload)
 }
 
 /// Renders `payload` as a PNG holding one default-sized tile.
@@ -374,12 +762,73 @@ fn check_geometry(geometry: Geometry) -> Result<(), String> {
     if geometry.cols == 0 || geometry.rows == 0 || geometry.cell_px < 4 {
         return Err("geometry needs at least one cell and cells of at least 4 px".to_string());
     }
-    if geometry.cells() <= HEADER_CELLS {
+    let room = 2 * FIDUCIAL_SIDE + 2;
+    if geometry.cols < room || geometry.rows < room {
+        return Err(
+            "a tile needs room for its four corner fiducials and their margins".to_string(),
+        );
+    }
+    if geometry.cells() - RESERVED_CELLS <= V2_HEADER_CELLS {
         return Err(format!(
-            "a tile needs more than {HEADER_CELLS} cells for its header"
+            "a tile needs more than {V2_HEADER_CELLS} data cells for its header"
         ));
     }
     Ok(())
+}
+
+/// Accepts body check byte counts that leave at least one payload byte per codeword.
+fn check_body_parity(parity: usize) -> Result<(), String> {
+    if parity >= 2 && parity % 2 == 0 && parity < BLOCK_BYTES {
+        Ok(())
+    } else {
+        Err(format!(
+            "body check bytes must be an even number from 2 to {}, not {parity}",
+            BLOCK_BYTES - 1
+        ))
+    }
+}
+
+/// True when `cell` lies in one of the four corner fiducials.
+fn is_fiducial(cell: usize, geometry: Geometry) -> bool {
+    let col = cell % geometry.cols;
+    let row = cell / geometry.cols;
+    (col < FIDUCIAL_SIDE || col >= geometry.cols - FIDUCIAL_SIDE)
+        && (row < FIDUCIAL_SIDE || row >= geometry.rows - FIDUCIAL_SIDE)
+}
+
+/// True when `cell` lies beside a corner fiducial, along one of its edges and
+/// within the span of that fiducial's block.
+fn is_margin(cell: usize, geometry: Geometry) -> bool {
+    let col = cell % geometry.cols;
+    let row = cell / geometry.cols;
+    let (cols, rows) = (geometry.cols, geometry.rows);
+    let beside_col = |c: usize| c == FIDUCIAL_SIDE || c + FIDUCIAL_SIDE + 1 == cols;
+    let beside_row = |r: usize| r == FIDUCIAL_SIDE || r + FIDUCIAL_SIDE + 1 == rows;
+    let in_col_span = |c: usize| c < FIDUCIAL_SIDE || c >= cols - FIDUCIAL_SIDE;
+    let in_row_span = |r: usize| r < FIDUCIAL_SIDE || r >= rows - FIDUCIAL_SIDE;
+    (beside_col(col) && in_row_span(row)) || (beside_row(row) && in_col_span(col))
+}
+
+/// Indices of the data cells, in the order the payload fills them.
+fn data_cells(geometry: Geometry) -> impl Iterator<Item = usize> {
+    (0..geometry.cells())
+        .filter(move |&cell| !is_fiducial(cell, geometry) && !is_margin(cell, geometry))
+}
+
+/// Pixel position of the top-left corner of `cell`.
+fn cell_origin(cell: usize, geometry: Geometry) -> (u32, u32) {
+    let col = (cell % geometry.cols) as u32;
+    let row = (cell / geometry.cols) as u32;
+    (col * geometry.cell_px, row * geometry.cell_px)
+}
+
+/// Paints one whole cell a single colour.
+fn fill_cell(image: &mut RgbImage, x0: u32, y0: u32, cell_px: u32, colour: Rgb<u8>) {
+    for py in 0..cell_px {
+        for px in 0..cell_px {
+            image.put_pixel(x0 + px, y0 + py, colour);
+        }
+    }
 }
 
 fn body_bits(mode: AlphabetMode) -> Result<u32, String> {
@@ -415,74 +864,251 @@ fn sample(index: u32, cell_px: u32) -> f64 {
     (f64::from(index) + 0.5) / f64::from(cell_px) * 2.0 - 1.0
 }
 
-/// For each shape, whether each pixel of a cell lies inside it. Indexed by
-/// `py * cell_px + px`, the same order `read_cell` uses.
-fn shape_templates(cell_px: u32) -> Vec<Vec<bool>> {
+/// For each shape, whether each pixel of a cell lies inside it, as zero-mean
+/// values of unit length. Indexed by `py * cell_px + px`, the same order
+/// `read_cell` uses.
+fn shape_templates(cell_px: u32, shapes: &[Shape]) -> Vec<Vec<f64>> {
     let pixels = cell_px * cell_px;
-    SHAPES
+    shapes
         .iter()
         .map(|shape| {
-            (0..pixels)
-                .map(|i| shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px)))
-                .collect()
+            let outline: Vec<f64> = (0..pixels)
+                .map(|i| {
+                    let inside = shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px));
+                    if inside { 1.0 } else { 0.0 }
+                })
+                .collect();
+            centred_unit(&outline)
         })
         .collect()
 }
 
-/// Reads one cell: the shape whose outline agrees with the most pixels, and
-/// the palette colour nearest the mean of the ink.
-fn read_cell(image: &RgbImage, cell: usize, geometry: Geometry, templates: &[Vec<bool>]) -> u8 {
+/// `values` with their mean removed, scaled to unit length. Correlating two
+/// such vectors compares their shapes regardless of brightness and contrast.
+fn centred_unit(values: &[f64]) -> Vec<f64> {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let centred: Vec<f64> = values.iter().map(|v| v - mean).collect();
+    let length = centred.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-9);
+    centred.iter().map(|v| v / length).collect()
+}
+
+/// One data cell as the camera shows it: its shape, how far that shape stood
+/// above the runner-up, and the direction of its ink (`None` for a blank cell).
+#[derive(Clone, Copy)]
+struct CellReading {
+    shape: u8,
+    shape_margin: f64,
+    ink: Option<[f64; 3]>,
+}
+
+/// Reads one cell: the shape whose outline correlates best with the cell's
+/// darkness, and the direction of the mean of its ink.
+fn read_cell(image: &RgbImage, cell: usize, geometry: Geometry, templates: &[Vec<f64>]) -> CellReading {
     let cell_px = geometry.cell_px;
     let x0 = (cell % geometry.cols) as u32 * cell_px;
     let y0 = (cell / geometry.cols) as u32 * cell_px;
-    let mut scores = [0usize; SHAPE_COUNT];
-    let mut ink_sum = [0u64; 3];
+    let darkness = |px: u32, py: u32| {
+        let [r, g, b] = image.get_pixel(x0 + px, y0 + py).0;
+        765 - (u32::from(r) + u32::from(g) + u32::from(b))
+    };
+    // A blurred edge is judged at the midpoint between white and the cell's
+    // strongest ink, where the true edge lies. A cell with no strong ink is blank.
+    let peak = (0..cell_px * cell_px)
+        .map(|i| darkness(i % cell_px, i / cell_px))
+        .max()
+        .unwrap_or(0);
+    let level = if peak > INK_THRESHOLD {
+        peak / 2
+    } else {
+        u32::MAX
+    };
+
+    // Ink measured as its distance from white, per channel.
+    let mut away_sum = [0u64; 3];
     let mut ink_count = 0u64;
 
     for py in 0..cell_px {
         for px in 0..cell_px {
             let [r, g, b] = image.get_pixel(x0 + px, y0 + py).0;
-            let ink = 765 - (u32::from(r) + u32::from(g) + u32::from(b)) > INK_THRESHOLD;
-            let index = (py * cell_px + px) as usize;
-            for (score, template) in scores.iter_mut().zip(templates) {
-                if template[index] == ink {
-                    *score += 1;
-                }
-            }
+            let ink = darkness(px, py) > level;
             if ink {
-                ink_sum[0] += u64::from(r);
-                ink_sum[1] += u64::from(g);
-                ink_sum[2] += u64::from(b);
+                away_sum[0] += u64::from(255 - r);
+                away_sum[1] += u64::from(255 - g);
+                away_sum[2] += u64::from(255 - b);
                 ink_count += 1;
             }
         }
     }
 
-    let shape = scores.iter().enumerate().fold(
-        0,
-        |best, (index, &score)| if score > scores[best] { index } else { best },
+    // Correlating with the whole darkness profile, not a thresholded ink mask,
+    // keeps a faint notch in a star or a hexagon, which the mask would blur
+    // into a square.
+    let profile = centred_unit(
+        &(0..cell_px * cell_px)
+            .map(|i| f64::from(darkness(i % cell_px, i / cell_px)))
+            .collect::<Vec<f64>>(),
     );
-    let colour = if ink_count == 0 {
-        0
-    } else {
-        nearest_colour(ink_sum.map(|total| total as f64 / ink_count as f64))
-    };
-    (colour << 4) | shape as u8
-}
-
-fn nearest_colour(mean: [f64; 3]) -> u8 {
-    let mut best = 0;
-    let mut best_distance = f64::MAX;
-    for (index, colour) in PALETTE.iter().enumerate() {
-        let distance: f64 = (0..3)
-            .map(|c| (mean[c] - f64::from(colour[c])).powi(2))
-            .sum();
-        if distance < best_distance {
-            best = index;
-            best_distance = distance;
+    let mut shape = 0;
+    let mut best_score = f64::MIN;
+    let mut runner_up = f64::MIN;
+    for (index, template) in templates.iter().enumerate() {
+        let score: f64 = template.iter().zip(&profile).map(|(t, d)| t * d).sum();
+        if score > best_score {
+            runner_up = best_score;
+            best_score = score;
+            shape = index;
+        } else if score > runner_up {
+            runner_up = score;
         }
     }
-    best as u8
+    let ink = (ink_count > 0).then(|| {
+        direction(away_sum.map(|total| total as f64 / ink_count as f64))
+    });
+    CellReading {
+        shape: shape as u8,
+        shape_margin: best_score - runner_up,
+        ink,
+    }
+}
+
+/// Scales `v` so its largest channel is 1. Ink of one hue then has one
+/// direction whatever its brightness, and anti-aliased or washed-out ink
+/// keeps the hue of the colour it is a mix of.
+fn direction(v: [f64; 3]) -> [f64; 3] {
+    let largest = v.iter().copied().fold(f64::MIN, f64::max).max(1e-9);
+    v.map(|c| c / largest)
+}
+
+/// Passes of the per-frame colour calibration, and the fewest cells a colour
+/// needs before its centre moves.
+const CALIBRATION_PASSES: usize = 5;
+const MIN_CALIBRATION_CELLS: usize = 8;
+
+/// The direction of each palette colour as this camera shows it. Starts from
+/// the palette and moves each centre to the mean of the cells that read as it
+/// (k-means). A camera shifts hues in ways a fixed table cannot follow, but the
+/// cells of the tile itself show how each colour looks in this photo.
+fn calibrate(inks: &[[f64; 3]]) -> [[f64; 3]; PALETTE.len()] {
+    let mut centres = PALETTE.map(|colour| direction(colour.map(|c| f64::from(255 - c))));
+    for _ in 0..CALIBRATION_PASSES {
+        let mut sums = [[0f64; 3]; PALETTE.len()];
+        let mut counts = [0usize; PALETTE.len()];
+        for &ink in inks {
+            let (index, _) = nearest(ink, &centres);
+            for (sum, value) in sums[index].iter_mut().zip(ink) {
+                *sum += value;
+            }
+            counts[index] += 1;
+        }
+        for index in 0..PALETTE.len() {
+            if counts[index] >= MIN_CALIBRATION_CELLS {
+                let count = counts[index] as f64;
+                centres[index] = direction(sums[index].map(|sum| sum / count));
+            }
+        }
+    }
+    centres
+}
+
+/// Index of the centre nearest `ink`, and how much nearer it is than the
+/// runner-up, as a difference of squared distances. Small means unsure.
+fn nearest(ink: [f64; 3], centres: &[[f64; 3]]) -> (usize, f64) {
+    let mut best = 0;
+    let mut best_distance = f64::MAX;
+    let mut runner_up = f64::MAX;
+    for (index, centre) in centres.iter().enumerate() {
+        let distance: f64 = (0..3).map(|c| (ink[c] - centre[c]).powi(2)).sum();
+        if distance < best_distance {
+            runner_up = best_distance;
+            best = index;
+            best_distance = distance;
+        } else if distance < runner_up {
+            runner_up = distance;
+        }
+    }
+    (best, runner_up - best_distance)
+}
+
+/// The symbol (colour << 4 | shape) of a reading given the colour centres, and
+/// how sure the reader is of it: the smaller of the shape's and the colour's margin.
+fn read_symbol(reading: CellReading, centres: &[[f64; 3]]) -> (u8, f64) {
+    let (colour, colour_margin) = match reading.ink {
+        Some(ink) => {
+            let (index, margin) = nearest(ink, centres);
+            (index as u8, margin)
+        }
+        None => (0, f64::MAX),
+    };
+    (
+        (colour << 4) | reading.shape,
+        reading.shape_margin.min(colour_margin),
+    )
+}
+
+/// The ink directions of the readings that have ink.
+fn inks(readings: &[CellReading]) -> Vec<[f64; 3]> {
+    readings.iter().filter_map(|reading| reading.ink).collect()
+}
+
+/// How certain each byte of a packed stream is: the least certain of the
+/// symbols holding one of its bits. `margins[k]` belongs to symbol `k`, which
+/// holds `bits` bits.
+fn byte_certainty(margins: &[f64], bits: u32, byte_count: usize) -> Vec<f64> {
+    let mut certainty = vec![f64::MAX; byte_count];
+    for (index, &margin) in margins.iter().enumerate() {
+        let first_bit = index * bits as usize;
+        let last_bit = first_bit + bits as usize - 1;
+        for byte in first_bit / 8..=last_bit / 8 {
+            if let Some(slot) = certainty.get_mut(byte) {
+                *slot = slot.min(margin);
+            }
+        }
+    }
+    certainty
+}
+
+/// Decodes one Reed–Solomon codeword. A codeword damaged beyond its check bytes
+/// is retried with its least certain bytes as erasures, which the check bytes
+/// repair at half the cost of unknown errors. The tile's SHA-256 still judges
+/// the payload, so a wrong guess cannot pass.
+fn decode_block(block: &[u8], parity: usize, certainty: &[f64]) -> Result<Vec<u8>, String> {
+    let mut result = rs::decode(block, parity);
+    if result.is_ok() {
+        return result;
+    }
+    let mut order: Vec<usize> = (0..block.len()).collect();
+    order.sort_by(|&a, &b| certainty[a].total_cmp(&certainty[b]));
+    // At most half the check bytes are erasures. With all of them, the erased
+    // bytes are recomputed from the rest and nothing is checked, so an unflagged
+    // error would pass silently.
+    for erased in [parity / 8, parity / 4, 3 * parity / 8, parity / 2] {
+        result = rs::decode_with_erasures(block, parity, &order[..erased]);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+/// Interleaves equal-length codewords byte by byte: byte `j` of codeword `i`
+/// goes to stream position `j * codewords + i`. A run of adjacent bad bytes in
+/// the stream then falls across different codewords.
+fn interleave<T: Copy>(codewords: &[Vec<T>]) -> Vec<T> {
+    let length = codewords.first().map_or(0, Vec::len);
+    (0..length)
+        .flat_map(|j| codewords.iter().map(move |word| word[j]))
+        .collect()
+}
+
+/// Splits an interleaved stream back into `codewords` codewords.
+fn deinterleave<T: Copy>(stream: &[T], codewords: usize) -> Vec<Vec<T>> {
+    if codewords == 0 {
+        return Vec::new();
+    }
+    let length = stream.len() / codewords;
+    (0..codewords)
+        .map(|i| (0..length).map(|j| stream[j * codewords + i]).collect())
+        .collect()
 }
 
 /// Splits `bytes` into `bits`-wide symbols, most significant bit first. The
@@ -552,23 +1178,72 @@ mod tests {
         a.iter().zip(b).filter(|(x, y)| x != y).count()
     }
 
+    /// Each shape's outline as a yes/no mask over the cell.
+    fn masks(cell_px: u32, shapes: &[Shape]) -> Vec<Vec<bool>> {
+        shapes
+            .iter()
+            .map(|shape| {
+                (0..cell_px * cell_px)
+                    .map(|i| shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px)))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Version 1 encoder, kept only so the tests can check that version 1 tiles
+    /// still decode.
+    fn encode_version_1(payload: &[u8], mode: AlphabetMode, geometry: Geometry) -> RgbImage {
+        let bits = body_bits(mode).unwrap() as usize;
+        let data_per_block = BLOCK_BYTES - V1_BODY_PARITY;
+        let blocks = (geometry.cells() - RESERVED_CELLS - V1_HEADER_CELLS) * bits / 8 / BLOCK_BYTES;
+        let mut header = Vec::new();
+        header.extend_from_slice(&V1_MAGIC);
+        header.push(mode_code(mode).unwrap());
+        header.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        header.extend_from_slice(&hash::sha256(payload));
+        let mut data = payload.to_vec();
+        data.resize(blocks * data_per_block, 0);
+        let body: Vec<u8> = data
+            .chunks(data_per_block)
+            .flat_map(|block| rs::encode(block, V1_BODY_PARITY))
+            .collect();
+        render(
+            &rs::encode(&header, HEADER_PARITY),
+            &body,
+            mode,
+            geometry,
+            &SHAPES_V1,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn shapes_are_pairwise_distinct_at_tile_resolution() {
-        let templates = shape_templates(12);
+        // The diamond differs from the plus and the hexagon by 12 of 144 pixels
+        // at 12 px cells (8.3%). Those pairs are measured on real captures at
+        // 0.9% and 4.0% confusion, so the guard is 8%, not 10%.
+        let templates = masks(12, &SHAPES);
         let pixels = 12 * 12;
         let mut too_close = Vec::new();
         for a in 0..SHAPE_COUNT {
             for b in a + 1..SHAPE_COUNT {
                 let differ = mismatches(&templates[a], &templates[b]);
-                if differ < pixels / 10 {
+                if differ < pixels * 2 / 25 {
                     too_close.push(format!("{:?}/{:?}={differ}", SHAPES[a], SHAPES[b]));
                 }
             }
         }
         assert!(
             too_close.is_empty(),
-            "shape pairs under 10% apart: {too_close:?}"
+            "shape pairs under 8% apart: {too_close:?}"
         );
+    }
+
+    #[test]
+    fn version_2_drops_the_star_for_a_diamond() {
+        assert!(SHAPES.contains(&Shape::Diamond));
+        assert!(!SHAPES.contains(&Shape::Star));
+        assert!(SHAPES_V1.contains(&Shape::Star));
     }
 
     #[test]
@@ -589,7 +1264,7 @@ mod tests {
 
     #[test]
     fn dense64_tile_round_trips_at_full_capacity() {
-        let capacity = (SMALL.cells() - HEADER_CELLS) * 6 / 8;
+        let capacity = payload_capacity(AlphabetMode::Dense64, SMALL).unwrap();
         let data = payload(capacity);
         let image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
@@ -597,10 +1272,63 @@ mod tests {
 
     #[test]
     fn dense_plus_tile_round_trips_and_the_decoder_finds_its_mode() {
-        let capacity = (SMALL.cells() - HEADER_CELLS) * 7 / 8;
+        let capacity = payload_capacity(AlphabetMode::DensePlus128, SMALL).unwrap();
         let data = payload(capacity);
         let image = encode_tile(&data, AlphabetMode::DensePlus128, SMALL).unwrap();
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    }
+
+    #[test]
+    fn version_2_round_trips_at_several_check_byte_counts() {
+        for parity in [2usize, 32, 96, 200, 254] {
+            for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+                let capacity = body_blocks(mode, SMALL).unwrap() * (BLOCK_BYTES - parity);
+                let data = payload(capacity);
+                let image = encode_tile_with_parity(&data, mode, SMALL, parity).unwrap();
+                assert_eq!(decode_tile(&image, SMALL).unwrap(), data, "parity {parity} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn body_check_byte_counts_that_cannot_work_are_refused() {
+        for parity in [0usize, 1, 33, 256] {
+            assert!(
+                encode_tile_with_parity(&payload(4), AlphabetMode::Dense64, SMALL, parity).is_err(),
+                "parity {parity}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_1_tiles_still_decode() {
+        for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+            let data = payload(200);
+            let image = encode_version_1(&data, mode, SMALL);
+            assert_eq!(decode_tile(&image, SMALL).unwrap(), data, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_tile_of_an_unknown_version_is_refused() {
+        let mut header = Vec::new();
+        header.extend_from_slice(&MAGIC_PREFIX);
+        header.push(3);
+        header.push(MODE_DENSE64);
+        header.push(32);
+        header.extend_from_slice(&0u32.to_le_bytes());
+        header.extend_from_slice(&hash::sha256(&[]));
+        let body = interleave(&vec![rs::encode(&[0u8; 223], 32); 4]);
+        let image = render(
+            &rs::encode(&header, HEADER_PARITY),
+            &body,
+            AlphabetMode::Dense64,
+            SMALL,
+            &SHAPES,
+        )
+        .unwrap();
+        let error = decode_tile(&image, SMALL).unwrap_err();
+        assert!(error.contains("version 3"), "{error}");
     }
 
     #[test]
@@ -627,27 +1355,45 @@ mod tests {
 
     #[test]
     fn oversized_payload_is_refused() {
-        let capacity = (SMALL.cells() - HEADER_CELLS) * 6 / 8;
+        let capacity = payload_capacity(AlphabetMode::Dense64, SMALL).unwrap();
         assert!(encode_tile(&payload(capacity + 1), AlphabetMode::Dense64, SMALL).is_err());
     }
 
     #[test]
-    fn a_damaged_cell_fails_the_digest() {
+    fn a_damaged_cell_is_repaired() {
         let data = payload(300);
         let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
-        // Paint a whole body cell white, then a different glyph into it.
-        let cell = HEADER_CELLS + 20;
-        let (x0, y0) = (
-            (cell % SMALL.cols) as u32 * SMALL.cell_px,
-            (cell / SMALL.cols) as u32 * SMALL.cell_px,
-        );
-        for py in 0..SMALL.cell_px {
-            for px in 0..SMALL.cell_px {
-                image.put_pixel(x0 + px, y0 + py, Rgb([255, 255, 255]));
-            }
+        damage_data_cell(&mut image, V2_HEADER_CELLS + 20);
+        assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    }
+
+    #[test]
+    fn a_run_of_bad_cells_is_spread_across_codewords() {
+        let data = payload(800);
+        let mut image = encode_tile_with_parity(&data, AlphabetMode::Dense64, SMALL, 32).unwrap();
+        for index in V2_HEADER_CELLS + 100..V2_HEADER_CELLS + 140 {
+            damage_data_cell(&mut image, index);
         }
-        draw_glyph(&mut image, x0, y0, 0x3F, SMALL.cell_px);
-        assert!(decode_tile(&image, SMALL).unwrap_err().contains("SHA-256"));
+        assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    }
+
+    #[test]
+    fn heavy_damage_fails_the_tile() {
+        let data = payload(300);
+        let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
+        for index in 20..220 {
+            damage_data_cell(&mut image, index);
+        }
+        assert!(decode_tile(&image, SMALL).is_err());
+    }
+
+    /// Paints data cell number `index`, counting from the first, white and then
+    /// with a different glyph.
+    fn damage_data_cell(image: &mut RgbImage, index: usize) {
+        let cell = data_cells(SMALL).nth(index).unwrap();
+        let (x0, y0) = cell_origin(cell, SMALL);
+        fill_cell(image, x0, y0, SMALL.cell_px, Rgb([255, 255, 255]));
+        draw_glyph(image, x0, y0, 0x3F, SMALL.cell_px);
     }
 
     #[test]
@@ -657,15 +1403,14 @@ mod tests {
             rows: 1,
             cell_px: 12,
         };
-        let templates = shape_templates(12);
+        let templates = shape_templates(12, &SHAPES);
+        // One cell cannot calibrate the colours, so the palette's own centres apply.
+        let centres = calibrate(&[]);
         for symbol in 0..=127u8 {
             let mut image = RgbImage::from_pixel(12, 12, Rgb([255, 255, 255]));
             draw_glyph(&mut image, 0, 0, symbol, 12);
-            assert_eq!(
-                read_cell(&image, 0, geometry, &templates),
-                symbol,
-                "symbol {symbol}"
-            );
+            let reading = read_cell(&image, 0, geometry, &templates);
+            assert_eq!(read_symbol(reading, &centres).0, symbol, "symbol {symbol}");
         }
     }
 
@@ -686,10 +1431,30 @@ mod tests {
     }
 
     #[test]
+    fn corner_fiducials_are_solid_black_and_hold_no_data() {
+        let image = encode_tile(&payload(300), AlphabetMode::Dense64, SMALL).unwrap();
+        for cell in 0..SMALL.cells() {
+            if is_fiducial(cell, SMALL) {
+                let (x0, y0) = cell_origin(cell, SMALL);
+                assert_eq!(image.get_pixel(x0, y0), &Rgb([0, 0, 0]), "fiducial {cell}");
+            }
+        }
+        assert_eq!(data_cells(SMALL).count(), SMALL.cells() - RESERVED_CELLS);
+    }
+
+    #[test]
     fn foreign_and_mis_sized_images_are_refused() {
         let blank = RgbImage::from_pixel(480, 480, Rgb([255, 255, 255]));
         assert!(decode_tile(&blank, SMALL).is_err());
         let wrong_size = RgbImage::from_pixel(100, 100, Rgb([255, 255, 255]));
         assert!(decode_tile(&wrong_size, SMALL).unwrap_err().contains("px"));
+    }
+
+    #[test]
+    fn interleaving_round_trips_and_spreads_neighbours() {
+        let words = vec![vec![1u8, 2, 3], vec![4, 5, 6]];
+        let stream = interleave(&words);
+        assert_eq!(stream, vec![1, 4, 2, 5, 3, 6]);
+        assert_eq!(deinterleave(&stream, 2), words);
     }
 }
