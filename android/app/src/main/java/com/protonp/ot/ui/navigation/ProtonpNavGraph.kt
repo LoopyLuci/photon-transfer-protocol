@@ -12,18 +12,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.protonp.ot.ui.screens.home.HomeScreen
-import com.protonp.ot.ui.screens.kinetic.KineticScanScreen
 import com.protonp.ot.ui.screens.result.ResultDetailScreen
+import com.protonp.ot.ui.screens.scanner.ScannerScreen
 import com.protonp.ot.ui.screens.settings.SettingsScreen
-import com.protonp.ot.ui.screens.staticscan.StaticScanScreen
 
 /**
  * Top-level navigation graph.
  *
- * The scanning screens are full-screen camera destinations with no bottom
- * bar; Home and Settings share the standard scaffold. Transitions are
- * horizontal for forward navigation and fade for returning to Home, which
- * matches the user's mental model of "entering" and "leaving" a scanner.
+ * The scanner is a full-screen camera destination with no bottom bar; Home
+ * and Settings share the standard scaffold. Transitions are horizontal for
+ * forward navigation and fade for returning to Home, which matches the
+ * user's mental model of "entering" and "leaving" a scanner.
  */
 @Composable
 fun ProtonpNavGraph(
@@ -59,8 +58,7 @@ fun ProtonpNavGraph(
     ) {
         composable<ProtonpRoute.Home> {
             HomeScreen(
-                onScanStatic = { navController.navigate(ProtonpRoute.StaticScan) },
-                onScanKinetic = { navController.navigate(ProtonpRoute.KineticScan) },
+                onScan = { navController.navigate(ProtonpRoute.Scanner) },
                 onOpenSettings = { navController.navigate(ProtonpRoute.Settings) },
                 onOpenResult = { id ->
                     navController.navigate(ProtonpRoute.ResultDetail(id))
@@ -68,20 +66,8 @@ fun ProtonpNavGraph(
             )
         }
 
-        composable<ProtonpRoute.StaticScan> {
-            StaticScanScreen(
-                onFinished = { resultId ->
-                    navController.popBackStack()
-                    if (resultId != null) {
-                        navController.navigate(ProtonpRoute.ResultDetail(resultId))
-                    }
-                },
-                onBack = { navController.popBackStack() },
-            )
-        }
-
-        composable<ProtonpRoute.KineticScan> {
-            KineticScanScreen(
+        composable<ProtonpRoute.Scanner> {
+            ScannerScreen(
                 onFinished = { resultId ->
                     navController.popBackStack()
                     if (resultId != null) {

@@ -85,19 +85,18 @@ sealed class SessionState {
  * Mode‑specific running sub‑state.
  */
 sealed class RunningSubState {
-    /** Static mode: the scanner is looking for a mosaic or reading tiles. */
-    data class StaticScanning(
+    /**
+     * The scanner reads whatever is in view: still codes, live streams and,
+     * when a motor drives the mass, rotating faces. [motorConnected] and
+     * [commandedRotationHz] are only meaningful while the motor is driving.
+     */
+    data class Scanning(
         val tilesDetected: Int,
         val tilesDecoded: Int,
         val currentPageFraction: Float,
-    ) : RunningSubState()
-
-    /** Kinetic mode: the mass is connected and faces are being ingested. */
-    data class KineticScanning(
-        val facesDetected: Int,
-        val facesDecoded: Int,
-        val motorConnected: Boolean,
-        val commandedRotationHz: Float,
+        val signal: ScanSignal = ScanSignal.Searching,
+        val motorConnected: Boolean = false,
+        val commandedRotationHz: Float = 0f,
     ) : RunningSubState()
 
     /** Auto‑mode detection is in progress. */

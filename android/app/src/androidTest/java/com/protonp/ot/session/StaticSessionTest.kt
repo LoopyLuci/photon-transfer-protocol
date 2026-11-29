@@ -14,9 +14,9 @@ import org.junit.runner.RunWith
 import javax.inject.Inject
 
 /**
- * Instrumented session lifecycle test.
+ * Instrumented scanner session lifecycle test.
  *
- * Verifies that a StaticSession can be created, started, and cancelled
+ * Verifies that the scanner session can be created, started, and cancelled
  * without a real camera. The FakeCameraModule supplies a deterministic
  * camera controller; the fake does not produce tiles, so the test asserts
  * lifecycle transitions only, not decoding.
@@ -38,7 +38,7 @@ class StaticSessionTest : FreeSpec({
 
     "session reaches Running and then Finished on cancel" {
         runBlocking {
-            val session = sessionFactory.create(com.protonp.ot.data.model.TransferMode.STATIC)
+            val session = sessionFactory.createScanner()
 
             withTimeout(10_000) {
                 session.state.first { it is SessionState.Running }
@@ -55,7 +55,7 @@ class StaticSessionTest : FreeSpec({
 
     "session can be stopped without a cancel" {
         runBlocking {
-            val session = sessionFactory.create(com.protonp.ot.data.model.TransferMode.STATIC)
+            val session = sessionFactory.createScanner()
             withTimeout(10_000) { session.state.first { it is SessionState.Running } }
             session.stop()
             withTimeout(10_000) { session.state.first { it == SessionState.Finished } }

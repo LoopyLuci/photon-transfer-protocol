@@ -50,16 +50,15 @@ import com.protonp.ot.ui.theme.ProtonpColors
 /**
  * Home screen.
  *
- * The screen is a single vertically scrolling column: header, two primary
- * scan actions, a statistics card, and a recent‑transfers list. It
+ * The screen is a single vertically scrolling column: header, the primary
+ * scan action, a statistics card, and a recent‑transfers list. It
  * collects [HomeViewModel.uiState] with `collectAsStateWithLifecycle()`
  * so that a backgrounded home screen does not keep the preference flows
  * hot.
  */
 @Composable
 fun HomeScreen(
-    onScanStatic: () -> Unit,
-    onScanKinetic: () -> Unit,
+    onScan: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenResult: (String) -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
@@ -108,19 +107,10 @@ fun HomeScreen(
 
             item {
                 ProtonpPrimaryButton(
-                    title = "Static scan",
-                    subtitle = "Printed mosaic · archival · up to 500 KB per page",
+                    title = "Scan",
+                    subtitle = "Printed, still, live or rotating codes · read automatically · optional motor",
                     icon = Icons.Outlined.Description,
-                    onClick = onScanStatic,
-                )
-            }
-
-            item {
-                ProtonpPrimaryButton(
-                    title = "Kinetic scan",
-                    subtitle = "Rotating mass · megabyte transfers · motor control",
-                    icon = Icons.Outlined.ViewInAr,
-                    onClick = onScanKinetic,
+                    onClick = onScan,
                 )
             }
 

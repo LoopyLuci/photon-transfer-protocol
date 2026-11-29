@@ -3,32 +3,47 @@ package com.protonp.ot.session
 import com.protonp.ot.capture.CameraController
 import com.protonp.ot.capture.CameraSessionInfo
 import com.protonp.ot.capture.ProtonpFrameAnalyzer
+import com.protonp.ot.capture.RollingShutterEstimator
 import com.protonp.ot.capture.ScanServiceController
 import com.protonp.ot.codec.ProtonpCodec
 import com.protonp.ot.codec.SessionConfig
 import com.protonp.ot.core.ProtonpConstants
-import com.protonp.ot.core.ProtonpError
 import com.protonp.ot.core.ProtonpLogger
 import com.protonp.ot.core.ProtonpResult
 import com.protonp.ot.data.model.DecodedTile
 import com.protonp.ot.data.model.FileMetadata
 import com.protonp.ot.data.model.TransferMode
-import com.protonp.ot.data.model.TransferProgress
 import com.protonp.ot.di.CodecDispatcher
 import com.protonp.ot.di.IoDispatcher
 import com.protonp.ot.io.ReceivedFileStore
 import com.protonp.ot.io.Sha256Verifier
 import com.protonp.ot.ml.MlBridge
+import com.protonp.ot.ml.model.FaceTrackState
 import com.protonp.ot.ml.model.MlModelId
+import com.protonp.ot.motor.BleMotorService
+import com.protonp.ot.motor.FaceRateMatcher
+import com.protonp.ot.motor.MotorConnectionState
+import com.protonp.ot.motor.MotorController
+import com.protonp.ot.motor.MotorPolicyLoop
 import com.protonp.ot.transfer.TransferSession
 import com.protonp.ot.transfer.TransferSessionImpl
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Static printable mosaic session.
+ * The one scanner session.
+ *
+ * It reads whatever the camera sees: a printed mosaic, a still code, a live
+ * stream, or a rotating mass. Nothing is chosen up front. The packets are
+ * ingested the same way in every case, and [ScanSignalTracker] reports
+ * whether the code is still or live.
+ *
+ * A motor is optional. When one is connected, at the start of the scan or
+ * later, the session starts the rotation policy, drops tiles shot while the
+ * mass moves too fast for the sensor, and reports the commanded rotation. The
+ * session is reported as [TransferMode.KINETIC] while a motor drives it and
+ * as [TransferMode.STATIC] otherwise.
  *
  * The scanner does not know the file metadata until the first tile that
  * carries the RFL root block is decoded. The flow is therefore:
@@ -56,7 +71,13 @@ class StaticSession(
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
     private val protonpCodec: ProtonpCodec,
     private val fileStore: ReceivedFileStore,
+    private val motorController: MotorController,
+    private val motorPolicyLoop: MotorPolicyLoop,
+    private val faceRateMatcher: FaceRateMatcher,
+    private val rollingShutter: RollingShutterEstimator,
     private val sessionConfig: SessionConfig,
+    private val faceCount: Int,
+    private val preferredRotationHz: Float,
 ) : BaseScanSession(
     cameraController,
     frameAnalyzer,
@@ -68,13 +89,37 @@ class StaticSession(
     ioDispatcher,
 ) {
 
-    override val mode: TransferMode = TransferMode.STATIC
+    override val mode: TransferMode
+        get() = if (motorConnected) TransferMode.KINETIC else TransferMode.STATIC
 
     private var transferSession: TransferSession? = null
-    private var metadata: FileMetadata? = null
     private var tilesDetected = 0
     private var tilesDecoded = 0
+    private var lastSignal: ScanSignal = ScanSignal.Searching
 
+    /** Tells still codes from live streams by how the decoded packet changes. */
+    private val signalTracker = ScanSignalTracker()
+
+    /**
+     * Keys of packets already handed to the transfer. A still code yields the
+     * same packet on every frame; ingesting it again only costs codec time.
+     */
+    private val seenPackets = HashSet<Long>()
+
+    // ---- Motor (optional) ----
+
+    private var nominalFps = 0f
+    private var motorConnected = false
+    private var motorServiceRunning = false
+    private var commandedHz = 0f
+    private var policyJob: Job? = null
+    private var lastTrackState: FaceTrackState? = null
+
+    /**
+     * Models the scan needs before the camera starts. The motor path does
+     * not require the face tracker or the policy model: a motor connected
+     * later must not stop a still or live code from reading.
+     */
     override fun requiredModels(): List<MlModelId> = listOf(
         MlModelId.M01_DECODABILITY,
         MlModelId.M02_LOCALISER,
@@ -83,25 +128,54 @@ class StaticSession(
         MlModelId.M06_NEURAL_LDPC,
     )
 
-    override fun initialSubState(): RunningSubState = RunningSubState.StaticScanning(
-        tilesDetected = 0,
-        tilesDecoded = 0,
-        currentPageFraction = 0f,
-    )
+    override fun initialSubState(): RunningSubState = currentSubState()
 
-    override suspend fun onCameraBound(info: CameraSessionInfo): ProtonpResult<Unit> =
-        ProtonpResult.Success(Unit)
+    override suspend fun onCameraBound(info: CameraSessionInfo): ProtonpResult<Unit> {
+        nominalFps = info.nominalFps.toFloat()
+        // The motor may already be connected, or connect at any point in the scan.
+        if (motorController.connectionState.value is MotorConnectionState.Ready) attachMotor()
+        scope.launch {
+            motorController.connectionState.collect { state ->
+                val ready = state is MotorConnectionState.Ready
+                if (ready && !motorConnected) attachMotor()
+                if (!ready && motorConnected) detachMotor()
+            }
+        }
+        return ProtonpResult.Success(Unit)
+    }
 
     override suspend fun onTileDecoded(tile: DecodedTile) {
         tilesDetected++
+        val key = packetKey(tile.packetBytes)
+        lastSignal = signalTracker.observe(key, tile.capturedAtEpochMs)
+
+        // Rolling-shutter gate: if the mass is moving faster than the sensor's
+        // readout can tolerate, the tile is likely sheared beyond recovery.
+        // It counts as read but is not ingested.
+        val track = lastTrackState
+        if (track != null && !rollingShutter.isFrameUsable(
+                skewNanos = currentSkewNanos(),
+                angularVelocityRadPerSec = track.angularVelocityRadPerSec,
+                tileAngularSizeRad = TILE_ANGULAR_SIZE_RAD,
+            )
+        ) {
+            publishScanState()
+            return
+        }
+
+        if (!seenPackets.add(key)) {
+            // The same packet again: a still code, or a frame of a tile already taken.
+            publishScanState()
+            return
+        }
 
         val existing = transferSession
         if (existing == null) {
             val created = createTransferFromRootTile(tile)
             if (created == null) {
-                updateSubState(
-                    RunningSubState.StaticScanning(tilesDetected, tilesDecoded, 0f),
-                )
+                // Not ingested, so a later read of this tile may still succeed.
+                seenPackets.remove(key)
+                publishScanState()
                 return
             }
         }
@@ -109,20 +183,64 @@ class StaticSession(
         val transfer = transferSession ?: return
         val completed = transfer.ingestTile(tile).getOrNull() ?: return
         tilesDecoded++
-
-        val currentProgress = transfer.progress.replayCache.lastOrNull()
-        updateSubState(
-            RunningSubState.StaticScanning(
-                tilesDetected = tilesDetected,
-                tilesDecoded = tilesDecoded,
-                currentPageFraction = currentProgress?.fractionComplete ?: 0f,
-            ),
-        )
+        publishScanState()
 
         if (completed) {
             val finalized = transfer.finalize().getOrNull() ?: return
             publishTransferResult(finalized)
             runCatching { stop() }
+        }
+    }
+
+    /**
+     * Feeds the latest M8 track state into the session so the rolling shutter
+     * gate has fresh angular velocity.
+     */
+    fun onTrackStateUpdated(track: FaceTrackState) {
+        lastTrackState = track
+    }
+
+    private suspend fun attachMotor() {
+        motorConnected = true
+        if (!motorServiceRunning) {
+            BleMotorService.start(context = requireContext())
+            motorServiceRunning = true
+        }
+        startPolicyLoop()
+        val clamped = faceRateMatcher.clamp(preferredRotationHz, faceCount, nominalFps)
+        commandedHz = clamped.hz
+        motorController.setTargetRotationHz(commandedHz)
+        publishScanState()
+    }
+
+    private suspend fun detachMotor() {
+        motorPolicyLoop.stop()
+        policyJob?.cancel()
+        policyJob = null
+        motorConnected = false
+        commandedHz = 0f
+        publishScanState()
+    }
+
+    private fun startPolicyLoop() {
+        motorPolicyLoop.start(
+            scope = scope,
+            faceCount = faceCount,
+            cameraFpsProvider = { cameraController.actualFps.value.coerceAtLeast(1f) },
+            decodeRateProvider = {
+                if (tilesDetected == 0) 0f
+                else tilesDecoded.toFloat() / tilesDetected.toFloat()
+            },
+            blurProvider = {
+                lastTrackState?.blurSigmaByFace?.maxOrNull() ?: 0f
+            },
+        )
+        policyJob?.cancel()
+        policyJob = scope.launch {
+            motorPolicyLoop.policyState.collect { state ->
+                commandedHz = state.commandedHz
+                publishScanState()
+            }
         }
     }
 
@@ -144,7 +262,7 @@ class StaticSession(
             codec = protonpCodec,
             config = sessionConfig,
             metadata = PLACEHOLDER_METADATA,
-            mode = TransferMode.STATIC,
+            mode = mode,
             fileStore = fileStore,
             mlBridge = mlBridge,
             codecDispatcher = codecDispatcher,
@@ -156,10 +274,39 @@ class StaticSession(
         return transfer
     }
 
+    private fun publishScanState() {
+        updateSubState(currentSubState())
+    }
+
+    private fun currentSubState(): RunningSubState.Scanning = RunningSubState.Scanning(
+        tilesDetected = tilesDetected,
+        tilesDecoded = tilesDecoded,
+        currentPageFraction = transferSession?.progress?.replayCache?.lastOrNull()?.fractionComplete ?: 0f,
+        signal = lastSignal,
+        motorConnected = motorConnected,
+        commandedRotationHz = commandedHz,
+    )
+
+    private fun currentSkewNanos(): Long =
+        cameraController.sessionInfo.value?.rollingShutterSkewNanos ?: 0L
+
+    private fun requireContext(): android.content.Context =
+        previewView?.context ?: error("PreviewView not bound")
+
     override suspend fun onStopSession() {
+        policyJob?.cancel()
+        policyJob = null
+        motorPolicyLoop.stop()
+        val wasDriving = motorConnected || motorServiceRunning
+        motorConnected = false
+        if (motorServiceRunning) {
+            runCatching { BleMotorService.stop(requireContext()) }
+            motorServiceRunning = false
+        }
+        if (wasDriving) runCatching { motorController.disconnect() }
         transferSession?.cancel("session stop")
         transferSession = null
-        metadata = null
+        seenPackets.clear()
     }
 
     override suspend fun onCancelSession(reason: String) {
@@ -167,6 +314,13 @@ class StaticSession(
     }
 
     companion object {
+        /**
+         * Angular size of one face as seen from a typical 40 cm viewing
+         * distance with a 10 cm face. Used by the rolling‑shutter gate;
+         * refined by M8 when tracking is active.
+         */
+        private const val TILE_ANGULAR_SIZE_RAD = 0.25f
+
         /**
          * Placeholder used only until the root block supplies real
          * metadata. The `TransferSessionImpl` replaces it as soon as the

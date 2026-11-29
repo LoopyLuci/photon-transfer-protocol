@@ -31,34 +31,31 @@ class HomeScreenTest : FreeSpec({
 
     beforeSpec { hiltRule.inject() }
 
-    "shows both scan actions" {
+    "shows the single scan action" {
         composeRule.setContent {
             com.protonp.ot.ui.theme.ProtonpTheme {
                 com.protonp.ot.ui.screens.home.HomeScreen(
-                    onScanStatic = {},
-                    onScanKinetic = {},
+                    onScan = {},
                     onOpenSettings = {},
                     onOpenResult = {},
                 )
             }
         }
-        composeRule.onNodeWithText("Static scan").assertIsDisplayed()
-        composeRule.onNodeWithText("Kinetic scan").assertIsDisplayed()
+        composeRule.onNodeWithText("Scan").assertIsDisplayed()
     }
 
-    "static action invokes the callback" {
+    "scan action invokes the callback" {
         var clicked = false
         composeRule.setContent {
             com.protonp.ot.ui.theme.ProtonpTheme {
                 com.protonp.ot.ui.screens.home.HomeScreen(
-                    onScanStatic = { clicked = true },
-                    onScanKinetic = {},
+                    onScan = { clicked = true },
                     onOpenSettings = {},
                     onOpenResult = {},
                 )
             }
         }
-        composeRule.onNodeWithText("Static scan").performClick()
+        composeRule.onNodeWithText("Scan").performClick()
         composeRule.waitForIdle()
         clicked shouldBe true
     }

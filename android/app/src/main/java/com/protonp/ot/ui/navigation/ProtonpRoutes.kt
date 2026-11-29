@@ -16,11 +16,9 @@ sealed interface ProtonpRoute {
     @Serializable
     data object Home : ProtonpRoute
 
+    /** The one scanner: reads still, live and rotating codes, with the optional motor panel. */
     @Serializable
-    data object StaticScan : ProtonpRoute
-
-    @Serializable
-    data object KineticScan : ProtonpRoute
+    data object Scanner : ProtonpRoute
 
     @Serializable
     data object Settings : ProtonpRoute

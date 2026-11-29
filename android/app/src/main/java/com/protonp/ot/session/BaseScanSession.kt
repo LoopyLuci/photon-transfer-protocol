@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
- * Shared implementation for [StaticSession] and [KineticSession].
+ * Shared implementation for the scanner session, [StaticSession].
  *
  * Responsibilities:
  *  - Owns the session coroutine scope. Every child coroutine is cancelled

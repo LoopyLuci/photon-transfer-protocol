@@ -2,10 +2,10 @@ package com.protonp.ot.session
 
 import com.protonp.ot.capture.CameraController
 import com.protonp.ot.capture.ProtonpFrameAnalyzer
+import com.protonp.ot.capture.RollingShutterEstimator
 import com.protonp.ot.capture.ScanServiceController
 import com.protonp.ot.codec.ProtonpCodec
 import com.protonp.ot.codec.SessionConfig
-import com.protonp.ot.data.model.TransferMode
 import com.protonp.ot.data.preferences.ProtonpPreferences
 import com.protonp.ot.di.CodecDispatcher
 import com.protonp.ot.di.IoDispatcher
@@ -15,19 +15,17 @@ import com.protonp.ot.ml.MlBridge
 import com.protonp.ot.motor.FaceRateMatcher
 import com.protonp.ot.motor.MotorController
 import com.protonp.ot.motor.MotorPolicyLoop
-import com.protonp.ot.capture.RollingShutterEstimator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Constructs the correct [ScanSession] for a given mode and user
- * preferences.
+ * Constructs the scanner session and reads the user's preferences into it.
  *
- * Why a factory instead of Hilt injection: sessions hold camera and
- * transfer state that must be scoped to a single screen. Injecting them
- * as singletons would leak the camera between screens and break the
+ * Why a factory instead of Hilt injection: the session holds camera and
+ * transfer state that must be scoped to a single screen. Injecting it as a
+ * singleton would leak the camera between screens and break the
  * while-in-use contract. The factory is a singleton; the sessions it
  * creates are not.
  */
@@ -50,42 +48,27 @@ class SessionFactory @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
 
-    suspend fun create(mode: TransferMode): ScanSession {
+    suspend fun createScanner(): ScanSession {
         val config = buildSessionConfig()
-        return when (mode) {
-            TransferMode.STATIC, TransferMode.FALLBACK -> StaticSession(
-                cameraController = cameraController,
-                frameAnalyzer = frameAnalyzer,
-                scanService = scanService,
-                mlBridge = mlBridge,
-                sha256Verifier = sha256Verifier,
-                logger = logger,
-                codecDispatcher = codecDispatcher,
-                ioDispatcher = ioDispatcher,
-                protonpCodec = protonpCodec,
-                fileStore = fileStore,
-                sessionConfig = config,
-            )
-            TransferMode.KINETIC -> KineticSession(
-                cameraController = cameraController,
-                frameAnalyzer = frameAnalyzer,
-                scanService = scanService,
-                mlBridge = mlBridge,
-                sha256Verifier = sha256Verifier,
-                logger = logger,
-                codecDispatcher = codecDispatcher,
-                ioDispatcher = ioDispatcher,
-                protonpCodec = protonpCodec,
-                fileStore = fileStore,
-                motorController = motorController,
-                motorPolicyLoop = motorPolicyLoop,
-                faceRateMatcher = faceRateMatcher,
-                rollingShutter = rollingShutter,
-                sessionConfig = config,
-                faceCount = preferences.preferredFacesPerMass.first(),
-                preferredRotationHz = preferences.preferredRotationHz.first(),
-            )
-        }
+        return StaticSession(
+            cameraController = cameraController,
+            frameAnalyzer = frameAnalyzer,
+            scanService = scanService,
+            mlBridge = mlBridge,
+            sha256Verifier = sha256Verifier,
+            logger = logger,
+            codecDispatcher = codecDispatcher,
+            ioDispatcher = ioDispatcher,
+            protonpCodec = protonpCodec,
+            fileStore = fileStore,
+            motorController = motorController,
+            motorPolicyLoop = motorPolicyLoop,
+            faceRateMatcher = faceRateMatcher,
+            rollingShutter = rollingShutter,
+            sessionConfig = config,
+            faceCount = preferences.preferredFacesPerMass.first(),
+            preferredRotationHz = preferences.preferredRotationHz.first(),
+        )
     }
 
     private suspend fun buildSessionConfig(): SessionConfig {
