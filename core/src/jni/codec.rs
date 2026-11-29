@@ -18,6 +18,7 @@ use jni::JNIEnv;
 
 use crate::codec::packet::HEADER_LEN;
 use crate::codec::{AlphabetMode, SessionConfig};
+use crate::scan;
 use crate::session::{DecoderSession, EncoderSession, Session};
 
 const ILLEGAL_ARGUMENT: &str = "java/lang/IllegalArgumentException";
@@ -348,6 +349,61 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_ingestPacket(
             throw(&mut env, ILLEGAL_STATE, "handle is not a decoder");
             false as jboolean
         }
+    }
+}
+
+/// Reads the tile in an RGBA photo of a screen and returns the packet it
+/// carries, or null when the photo holds no readable tile. A photo without a
+/// tile is the usual case for a frame, so it is not an exception.
+#[no_mangle]
+pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_decodePhotoTile(
+    mut env: JNIEnv,
+    _this: JObject,
+    rgba: JByteArray,
+    width: jint,
+    height: jint,
+) -> jbyteArray {
+    let pixels = match read_bytes(&mut env, &rgba) {
+        Ok(pixels) => pixels,
+        Err(message) => {
+            throw(&mut env, ILLEGAL_ARGUMENT, &message);
+            return ptr::null_mut();
+        }
+    };
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        throw(
+            &mut env,
+            ILLEGAL_ARGUMENT,
+            "photo size must not be negative",
+        );
+        return ptr::null_mut();
+    };
+    let expected = width as usize * height as usize * 4;
+    if pixels.len() != expected {
+        throw(
+            &mut env,
+            ILLEGAL_ARGUMENT,
+            &format!(
+                "photo is {} bytes; {width}×{height} RGBA needs {expected}",
+                pixels.len()
+            ),
+        );
+        return ptr::null_mut();
+    }
+
+    let photo = image::RgbImage::from_fn(width, height, |x, y| {
+        let i = (y as usize * width as usize + x as usize) * 4;
+        image::Rgb([pixels[i], pixels[i + 1], pixels[i + 2]])
+    });
+    match scan::decode_photo(&photo) {
+        Ok(packet) => match env.byte_array_from_slice(&packet) {
+            Ok(array) => array.into_raw(),
+            Err(error) => {
+                throw(&mut env, ILLEGAL_STATE, &error.to_string());
+                ptr::null_mut()
+            }
+        },
+        Err(_) => ptr::null_mut(),
     }
 }
 

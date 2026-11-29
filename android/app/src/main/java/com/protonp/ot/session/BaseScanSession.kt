@@ -7,6 +7,7 @@ import com.protonp.ot.capture.ProtonpFrameAnalyzer
 import com.protonp.ot.capture.ScanServiceController
 import com.protonp.ot.core.ProtonpError
 import com.protonp.ot.core.ProtonpLogger
+import com.protonp.ot.core.ProtonpNativeLibrary
 import com.protonp.ot.core.ProtonpResult
 import com.protonp.ot.data.model.TransferMode
 import com.protonp.ot.data.model.TransferProgress
@@ -91,8 +92,10 @@ abstract class BaseScanSession(
         stopped = false
         _state.value = SessionState.Preparing
 
-        // 1. Verify the ML models that this session depends on.
-        val requiredModels = requiredModels()
+        // 1. Verify the ML models that this session depends on. The native
+        //    photo decoder reads tiles without them, so the check applies only
+        //    when the native core is missing (see ProtonpFrameAnalyzer).
+        val requiredModels = if (ProtonpNativeLibrary.isAvailable) emptyList() else requiredModels()
         for (model in requiredModels) {
             if (mlBridge.modelStatus(model) is ModelStatus.Failed) {
                 val err = ProtonpError.ModelLoadFailed(

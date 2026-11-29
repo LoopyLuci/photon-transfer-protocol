@@ -30,6 +30,8 @@ import com.protonp.ot.ml.wrapper.MotorPolicyWrapper
 import com.protonp.ot.ml.wrapper.NeuralLdpcWrapper
 import com.protonp.ot.ml.wrapper.SyntheticChannelWrapper
 import com.protonp.ot.ml.wrapper.SuperResolutionWrapper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,22 +64,31 @@ class MlBridgeImpl @Inject constructor(
 
     @Volatile private var initialised = false
 
-    override suspend fun initialize(): ProtonpResult<Unit> = guarded("initialize") {
-        if (initialised) return@guarded
-        // Models are optional: one missing or broken asset must not stop the
-        // others loading or fail app startup. Missing ones are listed by
-        // listMissingModelAssets() and reported by modelStatus().
-        val wrappers: List<BaseModelWrapper<*>> = listOf(
-            decodability, localiser, superResolution, calibrator, classifier,
-            neuralLdpc, fountainPolicy, faceTracker, deblurrer, motorPolicy,
-            channelTransformer, defectInspector, syntheticChannel,
-        )
-        for (wrapper in wrappers) {
-            runCatching { wrapper.initialize() }.onFailure { t ->
-                logger.w(TAG, "${wrapper.modelId.displayName} unavailable: ${t.message}", t)
+    /**
+     * Loads every model on [Dispatchers.IO]. Model files are read and
+     * interpreters built here, which takes seconds on low-end devices, so the
+     * caller's dispatcher (often Main) is never blocked.
+     */
+    override suspend fun initialize(): ProtonpResult<Unit> {
+        if (initialised) return ProtonpResult.Success(Unit)
+        return withContext(Dispatchers.IO) {
+            guarded("initialize") {
+                // Models are optional: one missing or broken asset must not stop the
+                // others loading or fail app startup. Missing ones are listed by
+                // listMissingModelAssets() and reported by modelStatus().
+                val wrappers: List<BaseModelWrapper<*>> = listOf(
+                    decodability, localiser, superResolution, calibrator, classifier,
+                    neuralLdpc, fountainPolicy, faceTracker, deblurrer, motorPolicy,
+                    channelTransformer, defectInspector, syntheticChannel,
+                )
+                for (wrapper in wrappers) {
+                    runCatching { wrapper.initialize() }.onFailure { t ->
+                        logger.w(TAG, "${wrapper.modelId.displayName} unavailable: ${t.message}", t)
+                    }
+                }
+                initialised = true
             }
         }
-        initialised = true
     }
 
     override fun nativeVersion(): String =

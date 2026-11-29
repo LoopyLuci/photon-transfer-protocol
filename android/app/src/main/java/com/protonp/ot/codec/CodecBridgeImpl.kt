@@ -56,6 +56,7 @@ class CodecBridgeImpl @Inject constructor(
 
     // ---- Decoding ----
     override external fun ingestPacket(handle: Long, packetBytes: ByteArray): Boolean
+    override external fun decodePhotoTile(rgba: ByteArray, width: Int, height: Int): ByteArray?
     override external fun takeReconstructedFile(handle: Long): ByteArray?
     override external fun packetsCollected(handle: Long): Int
     override external fun packetsRequired(handle: Long): Int

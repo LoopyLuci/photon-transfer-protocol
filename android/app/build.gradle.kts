@@ -26,7 +26,8 @@ android {
 
     defaultConfig {
         applicationId = "com.protonp.ot"
-        minSdk = 29
+        // API 28 covers Android 9 devices such as the Kindle Fire tested here.
+        minSdk = 28
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0-alpha"
