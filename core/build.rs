@@ -1,8 +1,6 @@
 fn main() {
-    // The NDK linker needs this flag. Host linkers (GNU ld, MSVC link.exe)
-    // reject it, so it is only passed when building for Android.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        println!("cargo:rustc-link-arg=--eh-frame-hdr=llvm");
-    }
+    // No extra link argument is needed for Android. rustc already passes
+    // `-Wl,--eh-frame-hdr` when it links. The NDK clang driver rejects the
+    // `--eh-frame-hdr=llvm` form that this script used to pass.
     println!("cargo:rerun-if-changed=build.rs");
 }

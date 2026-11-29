@@ -1,3 +1,4 @@
+import com.android.build.api.variant.FilterConfiguration
 import java.util.Properties
 
 plugins {
@@ -34,13 +35,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
-
-        ndk {
-            // Only the two ABIs that the Rust core is built for.
-            // Emulator x86_64 is not supported because the codec core
-            // uses NEON intrinsics that have no x86 equivalent yet.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
     }
 
     signingConfigs {
@@ -56,6 +50,36 @@ android {
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true
+        }
+    }
+
+    // One APK per (generation, ABI) pair. A generation flavor sets the minimum
+    // API level, so each APK installs only on the devices it was built for:
+    //   legacy  API 28+  Android 9 to 11, including the Kindle Fire (API 28)
+    //   modern  API 31+  Android 12 and newer
+    flavorDimensions += "generation"
+    productFlavors {
+        create("legacy") {
+            dimension = "generation"
+            minSdk = 28
+            versionCode = 1
+        }
+        create("modern") {
+            dimension = "generation"
+            minSdk = 31
+            versionCode = 2
+        }
+    }
+
+    // One APK per CPU architecture, each carrying only its own native core.
+    // The codec core is not built for x86 yet (NEON intrinsics), so there is no
+    // emulator ABI.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -129,6 +153,24 @@ android {
 ksp {
     arg("dagger.fastInit", "enabled")
     arg("dagger.formatGeneratedSource", "disabled")
+}
+
+// Every output needs its own version code, or Play rejects the set. The code is
+// the flavor's code times 10, plus 1 for armeabi-v7a or 2 for arm64-v8a.
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val abiDigit = when (abi) {
+                "armeabi-v7a" -> 1
+                "arm64-v8a" -> 2
+                else -> 0
+            }
+            output.versionCode.set(output.versionCode.get() * 10 + abiDigit)
+        }
+    }
 }
 
 dependencies {
