@@ -112,6 +112,10 @@ protonp decode-qr --input note.png --output restored.txt
 protonp encode-tile --input note.txt --output note-tile.png --alphabet dense-plus128
 protonp decode-tile --input note-tile.png --output restored.txt
 
+# Spread a file over a directory of tile PNGs, one fountain packet per tile; decode skips unreadable tiles
+protonp encode-tiles --input file.bin --output ./tiles
+protonp decode-tiles --input ./tiles --output restored.bin
+
 # Render the glyph set, one row per shape and one column per colour, for review
 protonp glyph-sheet --output glyphs.png
 
@@ -137,8 +141,9 @@ python -m pytest
 The app finds `protonp` in this order: the `PROTONP_BIN` environment variable,
 `core/target/release/`, then `PATH`.
 
-Packets are written as `.bin` files. The fountain packets are not yet drawn as
-CGG tiles, so the Android app cannot scan them yet.
+`encode-static` writes `.bin` packet files. `encode-tiles` writes one fountain
+packet per CGG tile PNG, and `decode-tiles` rebuilds the file from whichever tiles
+read back. The Android app cannot read CGG tiles yet.
 
 ### CGG tiles
 
@@ -182,8 +187,8 @@ read with another. Run `protonp glyph-sheet` to see the current set.
 | Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; reads and writes the same PTP2 packets as Rust (plain bodies only, checked against Rust golden packets) |
 | RaptorQ | Not implemented (Kotlin adapter only) |
 | QR fallback: `encode-qr` / `decode-qr`, one code per file (at most 2917 bytes) | Implemented, round-trip tested |
-| CGG tiles: `encode-tile` / `decode-tile`, `glyph-sheet` | Implemented for Dense64 and DensePlus128 with our glyph defaults (see CGG tiles above), PNG round-trip tested. Readable52 glyphs and camera read are not implemented |
-| JNI session bridge (`core/src/jni/`) | Implemented for encoder and decoder sessions, version and diagnostics; built for arm64 and packaged; NB-LDPC, RaptorQ and policy calls throw `UnsupportedOperationException` |
+| CGG tiles: `encode-tile` / `decode-tile`, `encode-tiles` / `decode-tiles` (one fountain packet per tile; unreadable tiles are skipped), `glyph-sheet` | Implemented for Dense64 and DensePlus128 with our glyph defaults (see CGG tiles above), PNG round-trip tested. Readable52 glyphs and camera read are not implemented |
+| JNI session bridge (`core/src/jni/`) | Implemented for encoder and decoder sessions, version and diagnostics; built for arm64 and packaged. Sessions with any code stack other than LT fountain with no inner code are refused. NB-LDPC, RaptorQ and policy calls throw `UnsupportedOperationException` |
 | ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
 | Android app build | Debug APK builds with `libprotonp_core.so` (arm64); unit tests pass, including JNI round trips on the host; not yet run on a device |
 

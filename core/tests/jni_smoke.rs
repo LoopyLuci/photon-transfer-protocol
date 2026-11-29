@@ -1,8 +1,8 @@
 //! On-device smoke test, run via `cargo ndk-test` on Android only.
 //!
-//! The JNI exports the Kotlin layer calls are not implemented yet (see
-//! `core/src/jni/codec.rs`), so this test only checks the codec is usable
-//! from the Android test binary.
+//! Some JNI exports the Kotlin layer calls are not implemented yet (see
+//! `core/src/jni/codec.rs`). The Kotlin host tests cover the exports that are,
+//! so this test only checks the codec is usable from the Android test binary.
 
 #![cfg(target_os = "android")]
 

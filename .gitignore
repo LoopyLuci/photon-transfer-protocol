@@ -26,3 +26,10 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .venv/
+
+# JVM crash and replay logs from the Android build
+hs_err_pid*.log
+replay_pid*.log
+
+# Kotlin compiler caches
+.kotlin/

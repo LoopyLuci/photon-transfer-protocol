@@ -172,7 +172,10 @@ mod tests {
             }
         }
         assert!(complete);
-        assert_eq!(decoder.take_file().unwrap().as_deref(), Some(data.as_slice()));
+        assert_eq!(
+            decoder.take_file().unwrap().as_deref(),
+            Some(data.as_slice())
+        );
         assert!(decoder.packets_collected() > 0);
         assert_eq!(decoder.packets_required(), encoder.source_symbols());
     }

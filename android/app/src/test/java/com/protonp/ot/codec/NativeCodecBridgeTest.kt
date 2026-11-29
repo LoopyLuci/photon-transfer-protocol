@@ -22,7 +22,7 @@ class NativeCodecBridgeTest : FreeSpec({
         val config = SessionConfig(
             formatVersion = 1,
             alphabetMode = AlphabetMode.DENSE_64,
-            innerCodeMode = InnerCodeMode.NB_LDPC_GF64,
+            innerCodeMode = InnerCodeMode.NONE,
             outerCodeMode = OuterCodeMode.LT_FOUNTAIN,
             segmentBytes = 1_024,
             symbolBytes = 16,

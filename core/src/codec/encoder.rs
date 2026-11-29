@@ -77,6 +77,13 @@ impl Encoder {
         let mut flags = 0;
         let mut body = if self.config.compress {
             flags |= FLAG_COMPRESSED;
+            if data.len() > transform::MAX_PLAINTEXT_BYTES {
+                return Err(format!(
+                    "file is {} bytes; a compressed transfer holds at most {} bytes",
+                    data.len(),
+                    transform::MAX_PLAINTEXT_BYTES
+                ));
+            }
             transform::compress(data)?
         } else {
             data.to_vec()

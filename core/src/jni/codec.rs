@@ -16,8 +16,8 @@ use jni::objects::{JByteArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobject, jstring};
 use jni::JNIEnv;
 
-use crate::codec::{AlphabetMode, SessionConfig};
 use crate::codec::packet::HEADER_LEN;
+use crate::codec::{AlphabetMode, SessionConfig};
 use crate::session::{DecoderSession, EncoderSession, Session};
 
 const ILLEGAL_ARGUMENT: &str = "java/lang/IllegalArgumentException";
@@ -86,6 +86,20 @@ fn read_config(env: &mut JNIEnv, config: &JObject) -> Result<SessionConfig, Stri
         .map_err(to_jni_error)?
         .into();
 
+    let outer = enum_name(
+        env,
+        config,
+        "getOuterCodeMode",
+        "()Lcom/protonp/ot/codec/OuterCodeMode;",
+    )?;
+    let inner = enum_name(
+        env,
+        config,
+        "getInnerCodeMode",
+        "()Lcom/protonp/ot/codec/InnerCodeMode;",
+    )?;
+    check_supported_codes(&outer, &inner)?;
+
     Ok(SessionConfig {
         symbol_bytes: usize::try_from(symbol_bytes)
             .map_err(|_| "symbolBytes must not be negative".to_string())?,
@@ -93,6 +107,41 @@ fn read_config(env: &mut JNIEnv, config: &JObject) -> Result<SessionConfig, Stri
         alphabet_mode: alphabet_from_name(&name)?,
         ..Default::default()
     })
+}
+
+/// Reads the name of an enum-valued Kotlin getter, such as `LT_FOUNTAIN`.
+fn enum_name(
+    env: &mut JNIEnv,
+    config: &JObject,
+    getter: &str,
+    signature: &str,
+) -> Result<String, String> {
+    let value = env
+        .call_method(config, getter, signature, &[])
+        .and_then(|v| v.l())
+        .map_err(to_jni_error)?;
+    let name_object = env
+        .call_method(&value, "name", "()Ljava/lang/String;", &[])
+        .and_then(|v| v.l())
+        .map_err(to_jni_error)?;
+    let name: String = env
+        .get_string(&JString::from(name_object))
+        .map_err(to_jni_error)?
+        .into();
+    Ok(name)
+}
+
+/// The core implements one code stack: the LT fountain with no inner code. Any
+/// other choice would be read as LT and mislabel the transfer, so session
+/// creation refuses it instead.
+fn check_supported_codes(outer: &str, inner: &str) -> Result<(), String> {
+    if outer == "LT_FOUNTAIN" && inner == "NONE" {
+        Ok(())
+    } else {
+        Err(format!(
+            "outer code {outer} with inner code {inner} is not implemented in this core build"
+        ))
+    }
 }
 
 fn read_bytes(env: &mut JNIEnv, array: &JByteArray) -> Result<Vec<u8>, String> {
@@ -362,7 +411,8 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_lastErrorCode(
     handle: jlong,
 ) -> jint {
     // SAFETY: the handle is checked for null inside `session_mut`.
-    let failed = unsafe { session_mut(handle) }.is_some_and(|session| session.last_error().is_some());
+    let failed =
+        unsafe { session_mut(handle) }.is_some_and(|session| session.last_error().is_some());
     failed as jint
 }
 
@@ -429,4 +479,33 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_reconfigurePoli
     _target_overhead: jfloat,
 ) {
     throw(&mut env, UNSUPPORTED, UNSUPPORTED_MESSAGE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_implemented_code_stack_is_accepted() {
+        assert!(check_supported_codes("LT_FOUNTAIN", "NONE").is_ok());
+        assert!(check_supported_codes("RAPTORQ", "NONE").is_err());
+        assert!(check_supported_codes("LT_FOUNTAIN", "NB_LDPC_GF64").is_err());
+    }
+
+    #[test]
+    fn alphabet_names_map_to_modes() {
+        assert!(matches!(
+            alphabet_from_name("DENSE_64"),
+            Ok(AlphabetMode::Dense64)
+        ));
+        assert!(matches!(
+            alphabet_from_name("DENSE_PLUS_128"),
+            Ok(AlphabetMode::DensePlus128)
+        ));
+        assert!(matches!(
+            alphabet_from_name("READABLE_52"),
+            Ok(AlphabetMode::Readable52)
+        ));
+        assert!(alphabet_from_name("HYPER_1024").is_err());
+    }
 }

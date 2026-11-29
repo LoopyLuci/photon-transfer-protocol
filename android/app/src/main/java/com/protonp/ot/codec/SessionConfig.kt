@@ -4,8 +4,12 @@ import kotlinx.serialization.Serializable
 
 /**
  * Immutable configuration handed to the native encoder/decoder at session
- * creation. Must be identical on both ends of the transfer (it is embedded
- * in the fountain root block).
+ * creation. Both ends of a transfer must use the same values.
+ *
+ * The native core reads only [symbolBytes], [targetOverhead] and
+ * [alphabetMode] today. It accepts only [OuterCodeMode.LT_FOUNTAIN] with
+ * [InnerCodeMode.NONE] and refuses any other pair at session creation. The
+ * remaining fields are not sent on the wire yet.
  */
 @Serializable
 data class SessionConfig(

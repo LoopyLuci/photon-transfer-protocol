@@ -10,7 +10,4 @@
     <!-- Received files can be gigabytes; never back them up -->
     <exclude domain="file" path="received/" />
     <exclude domain="file" path="incoming/" />
-
-    <!-- Model cache is regenerated from assets on first launch -->
-    <exclude domain="cache" path="protonp_models/" />
 </full-backup-content>

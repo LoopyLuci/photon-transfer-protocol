@@ -4,9 +4,11 @@ This document explains the architecture of Photon Transfer Protocol in detail. I
 contributors who want to understand how the system fits together.
 
 > **Status:** this is the target design. The implemented subset is listed in the
-> [README status table](README.md#status). Packets today are LT fountain packets with a
-> SHA-256 check (see `core/src/codec/packet.rs`); the RaptorQ, zstd, AES, CGG rendering and
-> JNI layers described below are not implemented yet.
+> [README status table](README.md#status). Implemented today: LT fountain packets with a
+> SHA-256 check (`core/src/codec/packet.rs`), zstd and AES-256-GCM (`core/src/codec/transform.rs`),
+> CGG tiles (`core/src/cgg.rs`, `core/src/tiles.rs`), the QR fallback, and the JNI session
+> bridge. Not implemented yet: RaptorQ, NB-LDPC inner codes, Readable52 glyphs, camera reading
+> of CGG tiles on Android, and ML inference.
 
 ## System overview
 

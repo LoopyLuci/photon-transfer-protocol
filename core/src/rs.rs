@@ -156,8 +156,7 @@ pub fn decode_with_erasures(
     // find those alone.
     let forney: Vec<u8> = (erasures.len()..parity)
         .map(|i| {
-            (0..=i.min(gamma.len() - 1))
-                .fold(0u8, |acc, j| acc ^ mul(gamma[j], syndromes[i - j]))
+            (0..=i.min(gamma.len() - 1)).fold(0u8, |acc, j| acc ^ mul(gamma[j], syndromes[i - j]))
         })
         .collect();
     let mut locator = poly_mul(&berlekamp_massey(&forney), &gamma);
@@ -181,7 +180,7 @@ pub fn decode_with_erasures(
         .collect();
 
     let mut repaired = 0;
-    for position in 0..len {
+    for (position, byte) in word.iter_mut().enumerate() {
         // The byte at `position` multiplies x^(len-1-position); its error
         // locator is X = α^(len-1-position), and Ψ vanishes at X⁻¹.
         let power = len - 1 - position;
@@ -194,7 +193,7 @@ pub fn decode_with_erasures(
             return Err("damage is beyond repair".to_string());
         }
         let magnitude = mul(exp(power), mul(eval_low_first(&omega, x_inv), inv(den)));
-        word[position] ^= magnitude;
+        *byte ^= magnitude;
         repaired += 1;
     }
 

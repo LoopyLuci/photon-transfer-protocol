@@ -1,15 +1,27 @@
 name: Photon Transfer Protocol CI
 
+# Every job runs on a self-hosted runner. Linux jobs use [self-hosted, Linux, X64].
+# Runners are throwaway sandboxes, started per job.
+#
+# This repository is public, so self-hosted jobs must never run code from a fork.
+# Each job carries the same guard: it runs for pushes, and for pull requests
+# opened from this repository, but is skipped for pull requests from forks.
+
 on:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   preflight:
     name: Preflight Checks
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
 
@@ -18,6 +30,14 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -48,7 +68,7 @@ jobs:
 
       - name: Rust clippy
         working-directory: core
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Kotlin lint
         working-directory: android
@@ -65,8 +85,9 @@ jobs:
 
   rust-core:
     name: Rust Core Tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     needs: preflight
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -92,8 +113,9 @@ jobs:
 
   android-unit:
     name: Android Unit Tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     needs: preflight
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -102,6 +124,12 @@ jobs:
           java-version: 17
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+      # The JVM round-trip tests load libprotonp_core from core/target/release
+      # and are skipped when it is missing, so build it first.
+      - name: Build the host native core
+        working-directory: core
+        run: cargo build --release
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -124,8 +152,9 @@ jobs:
 
   android-build:
     name: Android Debug Build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     needs: [rust-core, android-unit]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK 17
@@ -139,6 +168,19 @@ jobs:
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r27d
+      - name: Set up Rust for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      # The APK ships libprotonp_core.so from src/main/jniLibs, which is not
+      # committed (see .gitignore), so build it here.
+      - name: Build the arm64 native core
+        working-directory: core
+        run: cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -160,14 +202,32 @@ jobs:
 
   android-instrumented:
     name: Instrumented Tests (Emulator)
-    runs-on: macos-latest
+    runs-on: [self-hosted, Linux, X64]
     needs: android-build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+      - name: Set up Rust for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build the arm64 native core
+        working-directory: core
+        run: cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP=="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -185,13 +245,30 @@ jobs:
 
   rust-on-device:
     name: Rust On-Device Tests
-    runs-on: macos-latest
+    runs-on: [self-hosted, Linux, X64]
     needs: rust-core
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP=="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
       - name: On-device codec tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -200,3 +277,27 @@ jobs:
           script: |
             cd core
             cargo ndk-test -t arm64-v8a
+
+  python-tests:
+    name: Python Tests
+    runs-on: [self-hosted, Linux, X64]
+    needs: preflight
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      # The GUI backend tests drive the protonp CLI, found through PROTONP_BIN.
+      - name: Build the protonp CLI
+        working-directory: core
+        run: cargo build --release --bin protonp
+      - name: Install Python dependencies
+        working-directory: python
+        run: python -m pip install -r requirements.txt
+      - name: Run pytest
+        working-directory: python
+        env:
+          PROTONP_BIN: ${{ github.workspace }}/core/target/release/protonp
+        run: python -m pytest

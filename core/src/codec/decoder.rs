@@ -145,7 +145,7 @@ impl Decoder {
             body = transform::decrypt(key, &g.nonce, &body)?;
         }
         if g.flags & FLAG_COMPRESSED != 0 {
-            body = transform::decompress(&body)?;
+            body = transform::decompress(&body, transform::MAX_PLAINTEXT_BYTES)?;
         }
         Ok(Some(body))
     }

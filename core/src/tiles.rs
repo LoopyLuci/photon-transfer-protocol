@@ -143,7 +143,8 @@ mod tests {
 
     #[test]
     fn too_few_tiles_is_an_error_that_counts_them() {
-        let tiles = encode_tiles(&sample(20_000), config(AlphabetMode::Dense64, 2.0, None)).unwrap();
+        let tiles =
+            encode_tiles(&sample(20_000), config(AlphabetMode::Dense64, 2.0, None)).unwrap();
         let error = decode_tiles(&tiles[..1], None).err().unwrap_or_default();
         assert!(error.contains("incomplete"), "{error}");
         assert!(error.contains("of 1 given"), "{error}");

@@ -9,7 +9,9 @@ fn encode_qr_then_decode_qr_restores_binary_data() {
     let input = dir.path().join("note.bin");
     let png = dir.path().join("note.png");
     let restored = dir.path().join("restored.bin");
-    let data: Vec<u8> = (0..=255u8).chain(b"PTQR fallback".iter().copied()).collect();
+    let data: Vec<u8> = (0..=255u8)
+        .chain(b"PTQR fallback".iter().copied())
+        .collect();
     std::fs::write(&input, &data).unwrap();
 
     Command::cargo_bin("protonp")

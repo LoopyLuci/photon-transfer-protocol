@@ -290,14 +290,7 @@ pub fn draw_glyph(image: &mut RgbImage, x0: u32, y0: u32, symbol: u8, cell_px: u
     draw_symbol(image, x0, y0, symbol, cell_px, &SHAPES);
 }
 
-fn draw_symbol(
-    image: &mut RgbImage,
-    x0: u32,
-    y0: u32,
-    symbol: u8,
-    cell_px: u32,
-    shapes: &[Shape],
-) {
+fn draw_symbol(image: &mut RgbImage, x0: u32, y0: u32, symbol: u8, cell_px: u32, shapes: &[Shape]) {
     let shape = shapes[usize::from(symbol & 0x0F)];
     let colour = Rgb(PALETTE[usize::from((symbol & 0x7F) >> 4)]);
     for py in 0..cell_px {
@@ -874,8 +867,13 @@ fn shape_templates(cell_px: u32, shapes: &[Shape]) -> Vec<Vec<f64>> {
         .map(|shape| {
             let outline: Vec<f64> = (0..pixels)
                 .map(|i| {
-                    let inside = shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px));
-                    if inside { 1.0 } else { 0.0 }
+                    let inside =
+                        shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px));
+                    if inside {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 })
                 .collect();
             centred_unit(&outline)
@@ -903,7 +901,12 @@ struct CellReading {
 
 /// Reads one cell: the shape whose outline correlates best with the cell's
 /// darkness, and the direction of the mean of its ink.
-fn read_cell(image: &RgbImage, cell: usize, geometry: Geometry, templates: &[Vec<f64>]) -> CellReading {
+fn read_cell(
+    image: &RgbImage,
+    cell: usize,
+    geometry: Geometry,
+    templates: &[Vec<f64>],
+) -> CellReading {
     let cell_px = geometry.cell_px;
     let x0 = (cell % geometry.cols) as u32 * cell_px;
     let y0 = (cell / geometry.cols) as u32 * cell_px;
@@ -961,9 +964,8 @@ fn read_cell(image: &RgbImage, cell: usize, geometry: Geometry, templates: &[Vec
             runner_up = score;
         }
     }
-    let ink = (ink_count > 0).then(|| {
-        direction(away_sum.map(|total| total as f64 / ink_count as f64))
-    });
+    let ink =
+        (ink_count > 0).then(|| direction(away_sum.map(|total| total as f64 / ink_count as f64)));
     CellReading {
         shape: shape as u8,
         shape_margin: best_score - runner_up,
@@ -1184,7 +1186,9 @@ mod tests {
             .iter()
             .map(|shape| {
                 (0..cell_px * cell_px)
-                    .map(|i| shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px)))
+                    .map(|i| {
+                        shape.contains(sample(i % cell_px, cell_px), sample(i / cell_px, cell_px))
+                    })
                     .collect()
             })
             .collect()
@@ -1285,7 +1289,11 @@ mod tests {
                 let capacity = body_blocks(mode, SMALL).unwrap() * (BLOCK_BYTES - parity);
                 let data = payload(capacity);
                 let image = encode_tile_with_parity(&data, mode, SMALL, parity).unwrap();
-                assert_eq!(decode_tile(&image, SMALL).unwrap(), data, "parity {parity} {mode:?}");
+                assert_eq!(
+                    decode_tile(&image, SMALL).unwrap(),
+                    data,
+                    "parity {parity} {mode:?}"
+                );
             }
         }
     }

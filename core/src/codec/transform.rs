@@ -16,6 +16,17 @@ const ZSTD_LEVEL: i32 = 3;
 #[derive(Clone, PartialEq, Eq)]
 pub struct EncryptionKey(pub [u8; 32]);
 
+impl Drop for EncryptionKey {
+    fn drop(&mut self) {
+        // Overwrite the key so it does not linger in freed memory.
+        for byte in self.0.iter_mut() {
+            // SAFETY: `byte` is a valid, aligned, exclusive reference into the key.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl fmt::Debug for EncryptionKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("EncryptionKey(<redacted>)")
@@ -27,9 +38,27 @@ pub fn compress(data: &[u8]) -> Result<Vec<u8>, String> {
     zstd::encode_all(data, ZSTD_LEVEL).map_err(|e| format!("zstd compression failed: {e}"))
 }
 
-/// Decompresses zstd `data`.
-pub fn decompress(data: &[u8]) -> Result<Vec<u8>, String> {
-    zstd::decode_all(data).map_err(|e| format!("zstd decompression failed: {e}"))
+/// Largest file a compressed transfer may carry, in bytes before compression.
+/// The decoder stops expanding a body at this size, so a crafted transfer cannot
+/// exhaust memory. The encoder refuses larger files, so a valid transfer fits.
+pub const MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Decompresses zstd `data`, refusing to produce more than `max_output` bytes.
+pub fn decompress(data: &[u8], max_output: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let decoder =
+        zstd::stream::Decoder::new(data).map_err(|e| format!("zstd decompression failed: {e}"))?;
+    let mut out = Vec::new();
+    // One byte past the limit is read on purpose, so an overlong body is detected.
+    decoder
+        .take((max_output as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("zstd decompression failed: {e}"))?;
+    if out.len() > max_output {
+        return Err(format!("decompressed data exceeds {max_output} bytes"));
+    }
+    Ok(out)
 }
 
 /// Draws a fresh random AES-GCM nonce from the operating system.
@@ -72,7 +101,21 @@ mod tests {
         let data = vec![b'a'; 10_000];
         let packed = compress(&data).unwrap();
         assert!(packed.len() < data.len() / 10);
-        assert_eq!(decompress(&packed).unwrap(), data);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data);
+    }
+
+    #[test]
+    fn decompression_refuses_output_past_the_limit() {
+        let data = vec![0u8; 1_000_000];
+        let packed = compress(&data).unwrap();
+        assert!(packed.len() < 10_000, "a zero run should compress hard");
+        assert!(decompress(&packed, 999_999).is_err());
+        assert_eq!(decompress(&packed, 1_000_000).unwrap().len(), 1_000_000);
+    }
+
+    #[test]
+    fn corrupt_compressed_data_is_an_error() {
+        assert!(decompress(b"not zstd at all", 1_000).is_err());
     }
 
     #[test]

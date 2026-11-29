@@ -1,5 +1,6 @@
 package com.protonp.ot.capture
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -236,6 +237,10 @@ class CameraControllerImpl @Inject constructor(
             }
         }
 
+    // Camera2 interop is the only way to request the fps range and read the
+    // rolling-shutter skew, which CameraX does not expose. Lint's opt-in check
+    // does not honour @OptIn here, so it is suppressed for this use.
+    @SuppressLint("UnsafeOptInUsageError")
     @Suppress("DEPRECATION")
     private fun applyCamera2Interop(
         builder: ImageAnalysis.Builder,
@@ -259,6 +264,7 @@ class CameraControllerImpl @Inject constructor(
         })
     }
 
+    @SuppressLint("UnsafeOptInUsageError")
     private fun queryCapabilities(cameraInfo: CameraInfo): CameraCapabilities {
         val camera2Info = Camera2CameraInfo.from(cameraInfo)
         val ranges = camera2Info

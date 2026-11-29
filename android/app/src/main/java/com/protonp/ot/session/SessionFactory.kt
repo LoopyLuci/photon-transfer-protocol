@@ -76,8 +76,10 @@ class SessionFactory @Inject constructor(
         return SessionConfig(
             formatVersion = com.protonp.ot.core.ProtonpConstants.FORMAT_VERSION,
             alphabetMode = com.protonp.ot.codec.AlphabetMode.DENSE_64,
-            innerCodeMode = com.protonp.ot.codec.InnerCodeMode.NB_LDPC_GF64,
-            outerCodeMode = com.protonp.ot.codec.OuterCodeMode.RAPTORQ,
+            // The native core implements the LT fountain with no inner code. These
+            // are the only modes it accepts (see core/src/jni/codec.rs).
+            innerCodeMode = com.protonp.ot.codec.InnerCodeMode.NONE,
+            outerCodeMode = com.protonp.ot.codec.OuterCodeMode.LT_FOUNTAIN,
             segmentBytes = com.protonp.ot.core.ProtonpConstants.FOUNTAIN_SEGMENT_BYTES,
             symbolBytes = faceBytes,
             targetOverhead = com.protonp.ot.core.ProtonpConstants.FOUNTAIN_TARGET_OVERHEAD,

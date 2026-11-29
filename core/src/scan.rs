@@ -40,7 +40,11 @@ pub fn decode_photo_with(photo: &RgbImage, geometry: Geometry) -> Result<Vec<u8>
             .collect();
         workers
             .into_iter()
-            .map(|worker| worker.join().unwrap_or(Some(Err("decoder thread failed".to_string()))))
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or(Some(Err("decoder thread failed".to_string())))
+            })
             .collect()
     });
 
@@ -301,11 +305,12 @@ fn solve_homography(from: [(f64, f64); 4], to: [(f64, f64); 4]) -> Option<[f64; 
             return None;
         }
         m.swap(col, pivot);
+        let pivot_row = m[col];
         for row in 0..8 {
             if row != col {
                 let factor = m[row][col] / m[col][col];
-                for k in col..9 {
-                    m[row][k] -= factor * m[col][k];
+                for (dst, &src) in m[row][col..].iter_mut().zip(&pivot_row[col..]) {
+                    *dst -= factor * src;
                 }
             }
         }
@@ -347,7 +352,7 @@ fn normalise_levels(tile: &mut RgbImage) {
         .collect();
     let index = brightness.len() * 95 / 100;
     let (_, &mut white, _) = brightness.select_nth_unstable(index);
-    if white == 0 || white >= 255 {
+    if white == 0 || white == u8::MAX {
         return;
     }
     let gain = 255.0 / f64::from(white);
