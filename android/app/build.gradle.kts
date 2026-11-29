@@ -33,7 +33,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-alpha"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "com.protonp.ot.HiltTestRunner"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -234,8 +234,12 @@ dependencies {
     testImplementation(libs.kotest.property)
 
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.hilt.android.testing)
+    kspAndroidTest(libs.hilt.compiler)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 tasks.withType<Test> {
