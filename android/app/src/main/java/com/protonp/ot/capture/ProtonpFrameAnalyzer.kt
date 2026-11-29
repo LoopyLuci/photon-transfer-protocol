@@ -1,5 +1,7 @@
 package com.protonp.ot.capture
 
+import android.content.Context
+import android.graphics.Bitmap
 import com.protonp.ot.codec.CodecBridge
 import com.protonp.ot.core.ProtonpConstants
 import com.protonp.ot.core.ProtonpError
@@ -11,6 +13,8 @@ import com.protonp.ot.data.model.DecodedTile
 import com.protonp.ot.data.model.FrameData
 import com.protonp.ot.ml.MlBridge
 import com.protonp.ot.ml.model.DecodabilityScore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -45,12 +49,15 @@ class ProtonpFrameAnalyzer @Inject constructor(
     private val frameConverter: FrameConverter,
     private val rollingShutter: RollingShutterEstimator,
     private val logger: ProtonpLogger,
+    @ApplicationContext private val context: Context, // TEMP-CAL: frame dump, remove before commit
 ) : FrameAnalyzer {
 
     private val decoderSemaphore = Semaphore(ProtonpConstants.MAX_CONCURRENT_DECODERS)
 
     /** Reused RGBA buffer for the native photo decoder; see [analyzePhoto]. */
     private var rgbaScratch = ByteArray(0)
+
+    private var lastDumpMillis = 0L // TEMP-CAL
 
     @Volatile
     private var tileSink: TileSink? = null
@@ -143,6 +150,7 @@ class ProtonpFrameAnalyzer @Inject constructor(
         val elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000
         val outcome = if (packet != null) "tile read" else "no tile"
         logger.d(TAG, "Photo decode ${bitmap.width}x${bitmap.height} in $elapsedMs ms: $outcome")
+        if (packet == null) dumpFrameIfDue(bitmap) // TEMP-CAL
         val decoded = packet?.let {
             DecodedTile(
                 tileId = 0,
@@ -169,6 +177,18 @@ class ProtonpFrameAnalyzer @Inject constructor(
             decodability = decodability,
             detections = if (decoded != null) 1 else 0,
         )
+    }
+
+    // TEMP-CAL: writes an unreadable frame to the app cache every 5 s, for calibration.
+    private fun dumpFrameIfDue(bitmap: Bitmap) {
+        val now = System.currentTimeMillis()
+        if (now - lastDumpMillis < 5_000L) return
+        lastDumpMillis = now
+        runCatching {
+            File(context.cacheDir, "debug-frame.png").outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
     }
 
     /**
