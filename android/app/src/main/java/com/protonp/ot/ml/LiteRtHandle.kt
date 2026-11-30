@@ -74,14 +74,36 @@ internal class LiteRtHandle(
         }
     }
 
+    /** Runs the model on [bitmap], scaled and normalised to [-1, 1] per RGB channel. */
+    @Synchronized
     fun runSingle(bitmap: Bitmap, modelId: MlModelId): Pair<FloatArray, Long> {
         val start = System.nanoTime()
         preprocessBitmap(bitmap, inputBuffer, inputShape)
+        outputBuffer.rewind()
         interpreter.run(inputBuffer, outputBuffer)
         outputBuffer.rewind()
         val out = FloatArray(outputBuffer.remaining() / 4) { outputBuffer.float }
         inputBuffer.rewind()
         return out to (System.nanoTime() - start) / 1_000
+    }
+
+    /**
+     * Runs the model on raw float32 input laid out as the model expects (NHWC, row-major).
+     * [input] must hold exactly as many values as the input shape.
+     */
+    @Synchronized
+    fun runFloats(input: FloatArray): FloatArray {
+        val expected = inputShape.fold(1) { acc, d -> acc * d }
+        require(input.size == expected) { "expected $expected input floats, got ${input.size}" }
+        inputBuffer.rewind()
+        for (v in input) inputBuffer.putFloat(v)
+        inputBuffer.rewind()
+        outputBuffer.rewind()
+        interpreter.run(inputBuffer, outputBuffer)
+        outputBuffer.rewind()
+        val out = FloatArray(outputBuffer.remaining() / 4) { outputBuffer.float }
+        inputBuffer.rewind()
+        return out
     }
 
     override fun close() {

@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import com.protonp.ot.core.ProtonpConstants
 import com.protonp.ot.ml.model.AperiodicTileDetection
 
 /**
- * Rectifies a detected Spectre tile into a square bitmap suitable for M5.
+ * Rectifies a detected tile into a square bitmap for M5. The default size is the
+ * canonical 1024 px codec tile, so each of its 64 × 64 cells is 16 px.
  *
  * Two paths:
  *  1. If the detector returned exactly four vertices, a projective
@@ -27,7 +29,7 @@ object TileRectifier {
     fun rectify(
         frame: Bitmap,
         detection: AperiodicTileDetection,
-        outputSize: Int = 64,
+        outputSize: Int = ProtonpConstants.STATIC_TILE_PIXELS,
     ): Bitmap {
         val xs = detection.vertexXs
         val ys = detection.vertexYs

@@ -2,7 +2,7 @@ package com.protonp.ot.ml.zoi
 
 import com.protonp.ot.core.ProtonpNativeLibrary
 import com.protonp.ot.ml.KeepForJni
-import com.protonp.ot.ml.model.SoftSymbolProbabilities
+import com.protonp.ot.ml.model.SoftSymbolGrid
 
 /**
  * Zero-overhead inference for M6 (Neural Inner Decoder).
@@ -12,7 +12,9 @@ import com.protonp.ot.ml.model.SoftSymbolProbabilities
  *    min-sum offset/slope parameters.
  *  - [messagePassingTransformerDecode] for short, critical root-layer blocks.
  *
- * Both accept soft symbol probabilities from M5 and return corrected bytes.
+ * Both accept the tile's M5 output ([SoftSymbolGrid], flattened row-major) and
+ * return corrected bytes. The native kernels are not implemented in this build,
+ * so loading or calling them fails and M6 reports itself unavailable.
  * The parity-check matrix is selected by [parityCheckMatrixId] and must have
  * been pre-loaded into the native core by [ProtonpCodec] during session setup.
  */
@@ -24,12 +26,12 @@ class ZoiLdpcNative private constructor(private val handle: Long) : AutoCloseabl
      * payload tile.
      */
     fun boostedNmsDecode(
-        softSymbols: SoftSymbolProbabilities,
+        softSymbols: SoftSymbolGrid,
         parityCheckMatrixId: Int,
         maxIterations: Int = 32,
     ): ByteArray = nativeBoostedNms(
         handle,
-        softSymbols.probabilities,
+        softSymbols.flatProbabilities(),
         parityCheckMatrixId,
         maxIterations,
     )
@@ -39,12 +41,12 @@ class ZoiLdpcNative private constructor(private val handle: Long) : AutoCloseabl
      * RFL root-level blocks that carry file metadata.
      */
     fun messagePassingTransformerDecode(
-        softSymbols: SoftSymbolProbabilities,
+        softSymbols: SoftSymbolGrid,
         parityCheckMatrixId: Int,
         maxIterations: Int = 16,
     ): ByteArray = nativeMessagePassingTransformer(
         handle,
-        softSymbols.probabilities,
+        softSymbols.flatProbabilities(),
         parityCheckMatrixId,
         maxIterations,
     )

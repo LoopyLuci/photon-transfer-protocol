@@ -51,8 +51,11 @@ object ProtonpConstants {
     // ---- ML ----
     const val MODEL_INPUT_SIZE: Int = 224
     const val MODEL_TILE_INPUT_SIZE: Int = 32
+    const val MODEL_CELL_INPUT_SIZE: Int = 16              // M5 input: one cell, 16 x 16 RGB
     const val MODEL_DECISION_THRESHOLD: Float = 0.55f
-    const val MODEL_TEMPERATURE: Float = 1.20f             // softmax temperature for M5
+    // Softmax temperature for M5, fitted on held-out simulated captures
+    // (python/ml/train_m05_channel.py, m05_channel_report.json). Below 1 sharpens the output.
+    const val MODEL_TEMPERATURE: Float = 1.325f
     const val CHANNEL_STATE_HISTORY: Int = 16
     const val SYMBOL_ALPHABET_SIZE_DENSE: Int = 64          // 16 shapes × 4 colours
     const val SYMBOL_ALPHABET_SIZE_DENSE_PLUS: Int = 128    // 16 shapes × 8 colours

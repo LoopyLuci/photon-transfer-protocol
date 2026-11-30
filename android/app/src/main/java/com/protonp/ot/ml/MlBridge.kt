@@ -5,15 +5,17 @@ import com.protonp.ot.core.ProtonpResult
 import com.protonp.ot.data.model.ChannelState
 import com.protonp.ot.data.model.DecodedTile
 import com.protonp.ot.data.model.FountainPacket
+import com.protonp.ot.ml.erasure.ByteErasureEstimate
 import com.protonp.ot.ml.model.AperiodicTileDetection
 import com.protonp.ot.ml.model.DeblurResult
 import com.protonp.ot.ml.model.DecodabilityScore
+import com.protonp.ot.ml.model.FaceOrientation
 import com.protonp.ot.ml.model.FaceTrackState
 import com.protonp.ot.ml.model.FountainPolicy
 import com.protonp.ot.ml.model.MlModelId
 import com.protonp.ot.ml.model.ModelStatus
 import com.protonp.ot.ml.model.PrintDefectReport
-import com.protonp.ot.ml.model.SoftSymbolProbabilities
+import com.protonp.ot.ml.model.SoftSymbolGrid
 import com.protonp.ot.ml.model.SuperResolutionResult
 
 /**
@@ -56,11 +58,20 @@ interface MlBridge {
     suspend fun classifySymbols(
         rectifiedTile: Bitmap,
         calibration: ChromaticCalibration,
-    ): ProtonpResult<SoftSymbolProbabilities>
+    ): ProtonpResult<SoftSymbolGrid>
 
-    // ---- M6: Neural Inner Decoder ----
+    // ---- M6: Neural Inner Decoder (body erasure predictor) ----
+    /** Probability that each body byte of the tile is wrong; the decoder flags the doubtful ones. */
+    suspend fun predictByteErasures(
+        softSymbols: SoftSymbolGrid,
+    ): ProtonpResult<ByteErasureEstimate>
+
+    /**
+     * Not implemented in this build: payload decoding needs the erasure-aware Reed-Solomon
+     * decoder. Use [predictByteErasures] for the erasure order.
+     */
     suspend fun neuralLdpcDecode(
-        softSymbols: SoftSymbolProbabilities,
+        softSymbols: SoftSymbolGrid,
         parityCheckMatrixId: Int,
     ): ProtonpResult<ByteArray>
 
@@ -71,6 +82,10 @@ interface MlBridge {
     ): ProtonpResult<FountainPolicy>
 
     // ---- M8: Face Tracker & Rotation Estimator ----
+    /** Phase modulo a quarter turn, and blur, of one face patch from a single frame. The decoder resolves the quarter-turn. */
+    suspend fun estimateFaceOrientation(patch: Bitmap): ProtonpResult<FaceOrientation>
+
+    /** Not implemented: tracking of identities, bounding boxes and visibility is not modelled. */
     suspend fun trackRotatingMass(
         recentFrames: List<Bitmap>,
         previousState: FaceTrackState?,
@@ -90,7 +105,7 @@ interface MlBridge {
         currentBlurSigmaPx: Float,
     ): ProtonpResult<Float>
 
-    // ---- M11: Channel State Transformer ----
+    // ---- M11: Channel State Estimator ----
     suspend fun updateChannelState(
         features: ChannelFeatureVector,
         history: List<ChannelState>,

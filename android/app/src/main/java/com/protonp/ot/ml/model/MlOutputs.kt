@@ -1,6 +1,7 @@
 package com.protonp.ot.ml.model
 
 import android.graphics.Bitmap
+import kotlin.math.atan2
 
 // ---- M1 ----
 data class DecodabilityScore(
@@ -94,6 +95,59 @@ data class SoftSymbolProbabilities(
     }
 }
 
+/**
+ * M5 output for a whole tile: one [SoftSymbolProbabilities] per cell, row-major.
+ * A 1024 px rectified tile with 64 × 64 cells gives 4096 cells of 64 probabilities.
+ */
+class SoftSymbolGrid(
+    val cells: List<SoftSymbolProbabilities>,
+    val columns: Int,
+    val rows: Int,
+) {
+    init {
+        require(cells.size == columns * rows) {
+            "expected ${columns * rows} cells, got ${cells.size}"
+        }
+    }
+
+    /** Mean normalised entropy over all cells, in [0, 1]. */
+    val entropy: Float =
+        if (cells.isEmpty()) 0f else cells.sumOf { it.entropy.toDouble() }.toFloat() / cells.size
+
+    /** Mean top-symbol confidence over all cells. */
+    val topSymbolConfidence: Float =
+        if (cells.isEmpty()) 0f
+        else cells.sumOf { it.topSymbolConfidence.toDouble() }.toFloat() / cells.size
+
+    /** Every cell's probabilities concatenated row-major: rows × columns × alphabet floats. */
+    fun flatProbabilities(): FloatArray {
+        val alphabet = cells.firstOrNull()?.alphabetSize ?: return FloatArray(0)
+        val out = FloatArray(cells.size * alphabet)
+        cells.forEachIndexed { i, cell -> cell.probabilities.copyInto(out, i * alphabet) }
+        return out
+    }
+}
+
+/** Builds a [SoftSymbolProbabilities] from one probability vector. Entropy is normalised to [0, 1]. */
+fun softSymbolsOf(
+    probabilities: FloatArray,
+    classificationTimeMicros: Long = 0L,
+): SoftSymbolProbabilities {
+    var top = 0
+    for (i in probabilities.indices) if (probabilities[i] > probabilities[top]) top = i
+    var h = 0.0
+    for (v in probabilities) if (v > 1e-9f) h -= v * kotlin.math.ln(v.toDouble())
+    val maxH = kotlin.math.ln(probabilities.size.toDouble())
+    return SoftSymbolProbabilities(
+        probabilities = probabilities,
+        alphabetSize = probabilities.size,
+        entropy = if (maxH <= 0.0) 0f else (h / maxH).toFloat().coerceIn(0f, 1f),
+        topSymbolIndex = top,
+        topSymbolConfidence = if (probabilities.isEmpty()) 0f else probabilities[top],
+        classificationTimeMicros = classificationTimeMicros,
+    )
+}
+
 // ---- M7 ----
 data class FountainPolicy(
     val distributionId: Int,          // index into the firmware's degree-distribution bank
@@ -103,6 +157,25 @@ data class FountainPolicy(
 )
 
 // ---- M8 ----
+/**
+ * M8 output for one face patch (single frame). The phase is known only modulo a quarter turn:
+ * the codec's cell lattice repeats every 90 degrees, so the decoder tries each quarter-turn and
+ * keeps the one whose header checks (python/ml/train_m08.py).
+ */
+data class FaceOrientation(
+    val phaseModQuarterTurnRadians: Float, // counterclockwise rotation at mid-exposure, modulo pi/2, in (-pi/4, pi/4]
+    val blurExtentPx: Float,               // blur at the face's rim, in pixels
+) {
+    companion object {
+        /** Builds the result from the M8 head: cos and sin of 4 x phase, and the rim blur in px. */
+        fun fromNetworkOutputs(cos4Phase: Float, sin4Phase: Float, blurPx: Float): FaceOrientation =
+            FaceOrientation(
+                phaseModQuarterTurnRadians = atan2(sin4Phase, cos4Phase) / 4f,
+                blurExtentPx = blurPx.coerceAtLeast(0f),
+            )
+    }
+}
+
 data class FaceTrackState(
     val massBoundingBox: FloatArray,  // [left, top, right, bottom] normalised
     val visibleFaceIds: List<Int>,
@@ -135,6 +208,17 @@ data class FaceTrackState(
         return result
     }
 }
+
+// ---- M11 ----
+/** M11 output: the channel state at the last frame of a window. */
+data class ChannelEstimate(
+    val blurSigmaPx: Float,
+    val colourShiftDe00: Float,
+    val perspectiveDeg: Float,
+    val snrDb: Float,
+    val erasureRate: Float,
+    val decodeRate: Float,
+)
 
 // ---- M9 ----
 data class DeblurResult(

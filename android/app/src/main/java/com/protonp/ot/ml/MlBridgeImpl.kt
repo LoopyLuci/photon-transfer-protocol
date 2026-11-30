@@ -6,15 +6,17 @@ import com.protonp.ot.core.ProtonpLogger
 import com.protonp.ot.core.ProtonpNativeLibrary
 import com.protonp.ot.core.ProtonpResult
 import com.protonp.ot.data.model.ChannelState
+import com.protonp.ot.ml.erasure.ByteErasureEstimate
 import com.protonp.ot.ml.model.AperiodicTileDetection
 import com.protonp.ot.ml.model.DeblurResult
 import com.protonp.ot.ml.model.DecodabilityScore
+import com.protonp.ot.ml.model.FaceOrientation
 import com.protonp.ot.ml.model.FaceTrackState
 import com.protonp.ot.ml.model.FountainPolicy
 import com.protonp.ot.ml.model.MlModelId
 import com.protonp.ot.ml.model.ModelStatus
 import com.protonp.ot.ml.model.PrintDefectReport
-import com.protonp.ot.ml.model.SoftSymbolProbabilities
+import com.protonp.ot.ml.model.SoftSymbolGrid
 import com.protonp.ot.ml.model.SuperResolutionResult
 import com.protonp.ot.ml.wrapper.BaseModelWrapper
 import com.protonp.ot.ml.wrapper.CalibratorWrapper
@@ -34,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /**
  * Orchestrator for the cognitive plane. Delegates every model call to its
@@ -79,7 +82,7 @@ class MlBridgeImpl @Inject constructor(
                 val wrappers: List<BaseModelWrapper<*>> = listOf(
                     decodability, localiser, superResolution, calibrator, classifier,
                     neuralLdpc, fountainPolicy, faceTracker, deblurrer, motorPolicy,
-                    channelTransformer, defectInspector, syntheticChannel,
+                    channelTransformer, defectInspector,
                 )
                 for (wrapper in wrappers) {
                     runCatching { wrapper.initialize() }.onFailure { t ->
@@ -105,8 +108,7 @@ class MlBridgeImpl @Inject constructor(
         deblurrer.listMissingAssets() +
         motorPolicy.listMissingAssets() +
         channelTransformer.listMissingAssets() +
-        defectInspector.listMissingAssets() +
-        syntheticChannel.listMissingAssets()
+        defectInspector.listMissingAssets()
 
     override fun modelStatus(id: MlModelId): ModelStatus =
         when (id) {
@@ -133,14 +135,21 @@ class MlBridgeImpl @Inject constructor(
     override suspend fun detectAperiodicTiles(
         frame: Bitmap,
     ): ProtonpResult<List<AperiodicTileDetection>> =
-        notImplemented("M2", "tile localisation")
+        guarded("M2") { localiser.localise(frame) }
 
     // ---- M3 ----
     override suspend fun restoreTile(
         tile: Bitmap,
         estimatedBlurSigmaPx: Float,
     ): ProtonpResult<SuperResolutionResult> =
-        notImplemented("M3", "super-resolution")
+        guarded("M3") {
+            SuperResolutionResult(
+                upscaled = superResolution.restore(tile),
+                scaleFactor = 2,
+                confidence = 0f, // M3 does not estimate confidence; decodePreserved is the gate
+                decodePreserved = false,
+            )
+        }
 
     // ---- M4 ----
     override suspend fun calibrateChromatic(
@@ -152,29 +161,45 @@ class MlBridgeImpl @Inject constructor(
     override suspend fun classifySymbols(
         rectifiedTile: Bitmap,
         calibration: ChromaticCalibration,
-    ): ProtonpResult<SoftSymbolProbabilities> =
-        guarded("M5") { classifier.classify(rectifiedTile, calibration) }
+    ): ProtonpResult<SoftSymbolGrid> =
+        guarded("M5") { classifier.classifyTile(rectifiedTile) }
 
     // ---- M6 ----
+    override suspend fun predictByteErasures(
+        softSymbols: SoftSymbolGrid,
+    ): ProtonpResult<ByteErasureEstimate> =
+        guarded("M6") { neuralLdpc.predictErasures(softSymbols) }
+
     override suspend fun neuralLdpcDecode(
-        softSymbols: SoftSymbolProbabilities,
+        softSymbols: SoftSymbolGrid,
         parityCheckMatrixId: Int,
     ): ProtonpResult<ByteArray> =
-        guarded("M6") { neuralLdpc.decode(softSymbols, parityCheckMatrixId) }
+        notImplemented("M6", "payload decoding needs the erasure-aware Reed-Solomon decoder")
 
     // ---- M7 ----
     override suspend fun selectFountainPolicy(
         channelState: ChannelState,
         fileSizeBytes: Long,
     ): ProtonpResult<FountainPolicy> =
-        notImplemented("M7", "fountain policy selection")
+        guarded("M7") {
+            // ChannelState carries no burst length, so losses are taken as independent (burst 1).
+            fountainPolicy.select(
+                erasureRate = channelState.erasureRate,
+                burstLength = 1f,
+                fileBytes = fileSizeBytes,
+                supported = FountainPolicyWrapper.CODEC_SUPPORTED,
+            )
+        }
 
     // ---- M8 ----
+    override suspend fun estimateFaceOrientation(patch: Bitmap): ProtonpResult<FaceOrientation> =
+        guarded("M8") { faceTracker.estimate(patch) }
+
     override suspend fun trackRotatingMass(
         recentFrames: List<Bitmap>,
         previousState: FaceTrackState?,
     ): ProtonpResult<FaceTrackState> =
-        notImplemented("M8", "face tracking")
+        notImplemented("M8", "identity, bounding-box and visibility tracking is not modelled; use estimateFaceOrientation")
 
     // ---- M9 ----
     override suspend fun deblurFace(
@@ -182,7 +207,15 @@ class MlBridgeImpl @Inject constructor(
         estimatedAngularVelocityRadPerSec: Float,
         shutterNanos: Long,
     ): ProtonpResult<DeblurResult> =
-        notImplemented("M9", "motion deblurring")
+        guarded("M9") {
+            // Total rotation during the exposure: angular velocity times shutter time.
+            val angle = abs(estimatedAngularVelocityRadPerSec) * (shutterNanos / 1e9f)
+            DeblurResult(
+                deblurred = deblurrer.deblur(faceFrame, angle),
+                estimatedKernelEnergyReduction = 0f, // not estimated by M9
+                confidence = 0f, // not estimated by M9
+            )
+        }
 
     // ---- M10 ----
     override suspend fun suggestRotationHz(
@@ -197,11 +230,50 @@ class MlBridgeImpl @Inject constructor(
         features: ChannelFeatureVector,
         history: List<ChannelState>,
     ): ProtonpResult<ChannelState> =
-        notImplemented("M11", "channel state transform")
+        guarded("M11") {
+            val e = channelTransformer.estimate(buildChannelWindow(features, history))
+            ChannelState(
+                blurSigmaPx = e.blurSigmaPx,
+                colorShiftDelta = e.colourShiftDe00,
+                perspectiveAngleDeg = e.perspectiveDeg,
+                snrDb = e.snrDb,
+                erasureRate = e.erasureRate,
+                recentDecodeRate = e.decodeRate,
+                captureFps = features.captureFps,
+                overallQuality = e.decodeRate,
+            )
+        }
+
+    /**
+     * The last [ChannelTransformerWrapper.WINDOW] frames, oldest first, in M11's feature order.
+     * History holds window rates, so its erasure and decode indicators are those rates. Missing
+     * history is padded with the oldest frame available.
+     */
+    private fun buildChannelWindow(features: ChannelFeatureVector, history: List<ChannelState>): FloatArray {
+        val frames = ArrayList<FloatArray>()
+        for (s in history.takeLast(ChannelTransformerWrapper.WINDOW - 1)) {
+            frames += floatArrayOf(
+                s.blurSigmaPx, s.colorShiftDelta, s.snrDb, s.erasureRate, 1f - s.erasureRate, s.perspectiveAngleDeg,
+            )
+        }
+        frames += floatArrayOf(
+            features.blurSigmaPx,
+            features.colorResidualDeltaE00,
+            features.snrProxyDb,
+            features.recentErasureRate,
+            features.recentDecodeRate,
+            features.perspectiveAngleDeg,
+        )
+        val first = frames.first()
+        while (frames.size < ChannelTransformerWrapper.WINDOW) frames.add(0, first)
+        val window = FloatArray(ChannelTransformerWrapper.WINDOW * ChannelTransformerWrapper.FEATURES)
+        frames.forEachIndexed { t, frame -> frame.copyInto(window, t * ChannelTransformerWrapper.FEATURES) }
+        return window
+    }
 
     // ---- M12 ----
     override suspend fun inspectPrintedMosaic(page: Bitmap): ProtonpResult<PrintDefectReport> =
-        notImplemented("M12", "print defect inspection")
+        guarded("M12") { defectInspector.inspect(page) }
 
     // ---- M13 ----
     override suspend fun synthesizeChannelSample(

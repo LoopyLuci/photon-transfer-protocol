@@ -13,6 +13,7 @@ pub mod cli;
 pub mod codec;
 pub mod hash;
 pub mod jni;
+pub mod ml;
 pub mod qr;
 pub mod rs;
 pub mod scan;

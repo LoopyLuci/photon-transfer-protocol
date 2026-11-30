@@ -205,22 +205,22 @@ object Alphabet {
      * calibration from M4.
      */
     val DENSE_64_COLOURS: Array<FloatArray> = arrayOf(
-        floatArrayOf(52.0f, 40.0f, 18.0f),    // dark red
-        floatArrayOf(48.0f, -28.0f, 42.0f),   // blue
-        floatArrayOf(88.0f, -18.0f, 78.0f),   // light green
-        floatArrayOf(62.0f, 32.0f, -58.0f),   // purple-blue
+        floatArrayOf(48.12f, 66.52f, 46.05f),   // 0 red    (220, 40, 40)
+        floatArrayOf(57.96f, -53.10f, 41.95f),  // 1 green  (40, 160, 60)
+        floatArrayOf(42.66f, 31.32f, -70.88f),  // 2 blue   (40, 90, 220)
+        floatArrayOf(6.32f, 0.0f, 0.0f),        // 3 black  (20, 20, 20)
     )
 
     // ---- Dense+ 128: 16 shapes × 8 colours ----
     val DENSE_PLUS_128_COLOURS: Array<FloatArray> = arrayOf(
-        floatArrayOf(52.0f, 40.0f, 18.0f),
-        floatArrayOf(48.0f, -28.0f, 42.0f),
-        floatArrayOf(88.0f, -18.0f, 78.0f),
-        floatArrayOf(62.0f, 32.0f, -58.0f),
-        floatArrayOf(30.0f, 18.0f, -42.0f),
-        floatArrayOf(78.0f, 22.0f, 68.0f),
-        floatArrayOf(42.0f, -42.0f, -18.0f),
-        floatArrayOf(70.0f, 8.0f, -22.0f),
+        floatArrayOf(48.12f, 66.52f, 46.05f),   // 0 red
+        floatArrayOf(57.96f, -53.10f, 41.95f),  // 1 green
+        floatArrayOf(42.66f, 31.32f, -70.88f),  // 2 blue
+        floatArrayOf(6.32f, 0.0f, 0.0f),        // 3 black
+        floatArrayOf(66.12f, 38.26f, 66.94f),   // 4 orange (245, 130, 30)
+        floatArrayOf(41.38f, 53.34f, -49.40f),  // 5 purple (140, 60, 180)
+        floatArrayOf(63.72f, -29.09f, -20.58f), // 6 cyan   (0, 170, 190)
+        floatArrayOf(70.20f, -2.57f, 72.90f),   // 7 gold   (200, 170, 0)
     )
 
     // ---- Readable 52: digits + letters + shapes ----
