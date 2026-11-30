@@ -47,6 +47,7 @@ class PhotonpFrameAnalyzer @Inject constructor(
     private val rollingShutter: RollingShutterEstimator,
     private val logger: PhotonpLogger,
     private val lastRead: LastReadStore,
+    private val debugFrames: DebugFrameStore,
 ) : FrameAnalyzer {
 
     private val decoderSemaphore = Semaphore(PhotonpConstants.MAX_CONCURRENT_DECODERS)
@@ -163,6 +164,8 @@ class PhotonpFrameAnalyzer @Inject constructor(
             contrastEstimate = 0f,
             occlusionEstimate = 0f,
         )
+        // Debug builds keep each frame that was read or missed, so it can be checked on a PC.
+        debugFrames.saveReadFrame(bitmap, System.currentTimeMillis(), read = decoded != null)
         decoded?.let {
             lastRead.markRead(it.capturedAtEpochMs)
             tileSink?.onTileDecoded(it)
