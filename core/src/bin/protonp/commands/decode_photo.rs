@@ -32,8 +32,7 @@ pub fn run(args: DecodePhotoArgs) -> Result<()> {
     let classifier = match &args.models {
         Some(dir) => {
             let path = dir.join("m05_classifier_f32.bin");
-            let weights =
-                fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let weights = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let classifier = SymbolClassifier::new(&weights, 64, MODEL_TEMPERATURE)
                 .map_err(|error| anyhow!("loading {}: {error}", path.display()))?;
             Some(classifier)

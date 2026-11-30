@@ -25,6 +25,13 @@ android {
     compileSdk = 35
     ndkVersion = "27.3.13750724"
 
+    lint {
+        // Lint's Kotlin analyzer throws while analysing the unit-test and androidTest
+        // source sets (AGP 8.7.3 with Kotlin 2.0.21), a bug in lint rather than in the
+        // code. Main sources are still linted.
+        checkTestSources = false
+    }
+
     defaultConfig {
         applicationId = "com.photonp.ot"
         // The lowest API any flavor targets. Each flavor sets its own minSdk below.

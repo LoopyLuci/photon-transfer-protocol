@@ -167,7 +167,11 @@ pub fn explain(photo: &RgbImage, geometry: Geometry) -> String {
         "light: white {} clipped {:.3} edge {:.2} (dim {}, glare {}, blurred {})\n",
         light.white, light.clipped, light.edge, light.dim, light.glare, light.blurred
     );
-    out.push_str(&square_listing(&set_levels(photo, Levels::Stretch), 0.5, true));
+    out.push_str(&square_listing(
+        &set_levels(photo, Levels::Stretch),
+        0.5,
+        true,
+    ));
     for (index, stage) in ordered_stages(light).iter().enumerate() {
         let levelled = set_levels(photo, stage.levels);
         let fiducials = match find_fiducials(&levelled, stage.dark_scale, stage.erode) {
@@ -456,7 +460,7 @@ fn crossing(samples: &[(usize, f64)], mid: f64, falling: bool, after: Option<f64
         }
         let fraction = ((v0 - mid) / (v0 - v1)).clamp(0.0, 1.0);
         let position = x as f64 + 0.5 + fraction;
-        if after.map_or(true, |a| position > a) {
+        if after.is_none_or(|a| position > a) {
             return Some(position);
         }
     }
@@ -476,7 +480,11 @@ fn solid_squares(dark: &[bool], width: usize, height: usize) -> Vec<Square> {
             if dark[i] {
                 let up = if y > 0 { side[i - width] } else { 0 };
                 let left = if x > 0 { side[i - 1] } else { 0 };
-                let corner = if x > 0 && y > 0 { side[i - width - 1] } else { 0 };
+                let corner = if x > 0 && y > 0 {
+                    side[i - width - 1]
+                } else {
+                    0
+                };
                 side[i] = 1 + up.min(left).min(corner);
             }
         }
@@ -589,8 +597,8 @@ fn nominal_side(squares: &[Square], width: usize, height: usize) -> f64 {
         .filter(|square| !square.touches_edge(width, height))
         .map(|square| square.side)
         .max();
-    let side = interior
-        .unwrap_or_else(|| squares.iter().map(|square| square.side).max().unwrap_or(0));
+    let side =
+        interior.unwrap_or_else(|| squares.iter().map(|square| square.side).max().unwrap_or(0));
     side as f64
 }
 
@@ -623,7 +631,7 @@ fn edge_run_centre(
         while end < count && depth(end) >= RUN_MIN_DEPTH {
             end += 1;
         }
-        let mut depths: Vec<usize> = (start..end).map(|i| depth(i)).collect();
+        let mut depths: Vec<usize> = (start..end).map(depth).collect();
         depths.sort_unstable();
         Some((start, end, depths[depths.len() / 2]))
     };
