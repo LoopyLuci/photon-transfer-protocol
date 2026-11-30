@@ -1,15 +1,15 @@
-# ---- PROTONP JNI bridge ----
--keep class com.protonp.ot.ml.** { *; }
--keepclasseswithmembernames class com.protonp.ot.ml.** {
+# ---- PHOTONP JNI bridge ----
+-keep class com.photonp.ot.ml.** { *; }
+-keepclasseswithmembernames class com.photonp.ot.ml.** {
     native <methods>;
 }
 
 # Annotation used to mark classes/members referenced from Rust via JNI
--keep @com.protonp.ot.ml.KeepForJni class * { *; }
--keep @com.protonp.ot.ml.KeepForJni interface * { *; }
+-keep @com.photonp.ot.ml.KeepForJni class * { *; }
+-keep @com.photonp.ot.ml.KeepForJni interface * { *; }
 
 # Rust loads these reflective call sites by name
--keepclassmembers class com.protonp.ot.codec.** {
+-keepclassmembers class com.photonp.ot.codec.** {
     <init>(...);
     *;
 }
@@ -23,11 +23,11 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.protonp.ot.**$$serializer { *; }
--keepclassmembers class com.protonp.ot.** {
+-keep,includedescriptorclasses class com.photonp.ot.**$$serializer { *; }
+-keepclassmembers class com.photonp.ot.** {
     *** Companion;
 }
--keepclasseswithmembers class com.protonp.ot.** {
+-keepclasseswithmembers class com.photonp.ot.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 
@@ -43,7 +43,7 @@
 -dontwarn okio.**
 
 # ---- Enums used by serialization in transfer sessions ----
--keepclassmembers enum com.protonp.ot.** {
+-keepclassmembers enum com.photonp.ot.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }

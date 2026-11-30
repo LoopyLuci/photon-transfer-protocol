@@ -152,7 +152,7 @@ pub struct EncodeTileArgs {
     /// PNG file to write.
     #[arg(long)]
     pub output: PathBuf,
-    /// Symbol alphabet: dense64 (6 bits per cell) or dense-plus128 (7 bits).
+    /// Symbol alphabet: dense64, four pure inks by 16 shapes (6 bits per cell).
     #[arg(long, value_enum, default_value_t = AlphabetArg::Dense64)]
     pub alphabet: AlphabetArg,
 }
@@ -188,7 +188,7 @@ pub struct EncodeTilesArgs {
     /// Output directory; created if missing. Tiles are written as `tile-NNNNN.png`.
     #[arg(long)]
     pub output: PathBuf,
-    /// Symbol alphabet: dense64 (6 bits per cell) or dense-plus128 (7 bits).
+    /// Symbol alphabet: dense64, four pure inks by 16 shapes (6 bits per cell).
     #[arg(long, value_enum, default_value_t = AlphabetArg::Dense64)]
     pub alphabet: AlphabetArg,
     /// Packets emitted per source symbol. Must be at least 1.0.
@@ -220,16 +220,12 @@ pub struct DecodeTilesArgs {
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum AlphabetArg {
     Dense64,
-    DensePlus128,
-    Readable52,
 }
 
 impl From<AlphabetArg> for AlphabetMode {
     fn from(arg: AlphabetArg) -> Self {
         match arg {
             AlphabetArg::Dense64 => AlphabetMode::Dense64,
-            AlphabetArg::DensePlus128 => AlphabetMode::DensePlus128,
-            AlphabetArg::Readable52 => AlphabetMode::Readable52,
         }
     }
 }

@@ -7,8 +7,10 @@ contributors who want to understand how the system fits together.
 > [README status table](README.md#status). Implemented today: LT fountain packets with a
 > SHA-256 check (`core/src/codec/packet.rs`), zstd and AES-256-GCM (`core/src/codec/transform.rs`),
 > CGG tiles (`core/src/cgg.rs`, `core/src/tiles.rs`), the QR fallback, and the JNI session
-> bridge. Not implemented yet: RaptorQ, NB-LDPC inner codes, Readable52 glyphs, camera reading
-> of CGG tiles on Android, and ML inference.
+> bridge, and CGG reading on Android through the native reader, where M5 (the cell
+> classifier) runs first and the deterministic reader is the fallback. Not implemented
+> yet: RaptorQ, NB-LDPC inner codes, and the rest of the ML plane (only M5 and, for
+> telemetry, M1 run in the reader). Android CGG reading is not yet verified on a device.
 
 ## System overview
 
@@ -120,7 +122,7 @@ Fountain symbols
     │
     ▼
 ┌─────────────────┐
-│  CGG (Color-    │  16 geometric shapes × 4-8 colors = 65-128 symbols
+│  CGG (Color-    │  16 geometric shapes × 4 pure inks = 64 symbols
 │  Geometric-     │
 │  Glyph) encoder │
 └─────────────────┘
@@ -141,16 +143,15 @@ CGG symbols (renderable as images)
 | ... | ... |
 | Total | 16 |
 
-| Colors | Count |
+| Colors (pure inks) | Count |
 |--------|-------|
-| Black | 1 |
 | Red | 1 |
 | Green | 1 |
 | Blue | 1 |
-| ... | ... |
-| Total | 4-8 |
+| Black | 1 |
+| Total | 4 |
 
-**Total alphabet**: 16 × 4 = 64 symbols (minimum) to 16 × 8 = 128 symbols (maximum)
+**Total alphabet**: 16 × 4 = 64 symbols. Dense64 is the only alphabet. An eight-colour mode was retired because the camera cannot reliably separate its colours.
 
 ### Layer 4: Display streaming
 

@@ -120,6 +120,9 @@ function Invoke-RustStage {
     if ($Level -eq 'full') { $steps += , @('clippy', '--all-targets', '--all-features', '--', '-D', 'warnings') }
     # `cargo test` runs every integration target (cli, tile_cli, qr_cli, jni_smoke, ...).
     $steps += , @('test', '--all-features')
+    # The photo lighting and colour matrix and the decoder-limits report are release-only:
+    # they are too slow in debug, so they are skipped there.
+    $steps += , @('test', '--release', '--lib', 'scan::tests')
     $steps += , @('build', '--release')
 
     foreach ($step in $steps) {
@@ -127,7 +130,7 @@ function Invoke-RustStage {
             -LogFile $Log -TimeoutSeconds $cfg.Timeouts.Default -Environment $envMap
         Assert-CiExit $result ('cargo ' + ($step -join ' '))
     }
-    $Run.StageDetail = if ($Level -eq 'full') { 'fmt, clippy, tests, host build' } else { 'fmt, tests, host build' }
+    $Run.StageDetail = if ($Level -eq 'full') { 'fmt, clippy, tests, photo matrix, host build' } else { 'fmt, tests, photo matrix, host build' }
 }
 
 # ---------------------------------------------------------------- native
@@ -152,7 +155,7 @@ function Invoke-NativeStage {
         # Everything that changes the output goes into the key. Source, toolchain, NDK and API level.
         $key = Get-CiSha256Text -Text "$($abi.Abi)|$rustc|$($cfg.Ndk.Root)|$($cfg.Ndk.MinApi)|$sourceHash"
         $keyFile = Join-Path $cacheDir "native-$($abi.Abi).key"
-        $target = Join-Path $jniRoot "$($abi.Abi)\libprotonp_core.so"
+        $target = Join-Path $jniRoot "$($abi.Abi)\libphotonp_core.so"
         $fresh = (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $keyFile) -and ((Get-Content -LiteralPath $keyFile -Raw).Trim() -eq $key)
         if ($fresh -and -not $Run.Options.ForceNative) { $cached.Add($abi.Abi); continue }
 
@@ -169,7 +172,7 @@ function Invoke-NativeStage {
             -WorkingDirectory $core -LogFile $Log -TimeoutSeconds $cfg.Timeouts.Default -Environment $envMap
         Assert-CiExit $build "native build for $($abi.Abi)"
 
-        $produced = Join-Path $core "target\$($abi.Triple)\release\libprotonp_core.so"
+        $produced = Join-Path $core "target\$($abi.Triple)\release\libphotonp_core.so"
         if (-not (Test-Path -LiteralPath $produced)) { throw "build produced no library for $($abi.Abi)" }
         $machine = Get-CiElfMachine ([System.IO.File]::ReadAllBytes($produced))
         if ($machine -ne $abi.ElfMachine) { throw "library for $($abi.Abi) has ELF machine $machine, expected $($abi.ElfMachine)" }
@@ -211,7 +214,7 @@ function Test-CiDebugApks {
     $verified = 0
     foreach ($spec in $cfg.Android.Apks) {
         foreach ($abi in $cfg.Abis) {
-            $apk = Join-Path $Run.RepoRoot "android\app\build\outputs\apk\$($spec.Flavor)\debug\app-$($spec.Flavor)-$($abi.Abi)-debug.apk"
+            $apk = Join-Path $Run.RepoRoot "android\app\build\outputs\apk\$($spec.Flavor)\debug\photonp-$($spec.Label)-$($abi.Abi)-debug.apk"
             $name = Split-Path $apk -Leaf
             if (-not (Test-Path -LiteralPath $apk)) { throw "missing APK: $name" }
 
@@ -224,8 +227,8 @@ function Test-CiDebugApks {
             $expectedCode = [string]($spec.VersionBase * 10 + $abi.VersionDigit)
             if ($code -ne $expectedCode) { throw "$name has versionCode $code, expected $expectedCode" }
 
-            $lib = Read-CiApkEntry -Apk $apk -Entry "lib/$($abi.Abi)/libprotonp_core.so"
-            if (-not $lib) { throw "$name has no libprotonp_core.so for $($abi.Abi)" }
+            $lib = Read-CiApkEntry -Apk $apk -Entry "lib/$($abi.Abi)/libphotonp_core.so"
+            if (-not $lib) { throw "$name has no libphotonp_core.so for $($abi.Abi)" }
             if ((Get-CiElfMachine $lib) -ne $abi.ElfMachine) { throw "$name has a native library for the wrong architecture" }
             $verified++
         }
@@ -239,25 +242,24 @@ function Invoke-AndroidStage {
     $android = Join-Path $Run.RepoRoot 'android'
     $gradle = Join-Path $android 'gradlew.bat'
     if ($Level -eq 'fast') {
-        $tasks = @(':app:testLegacyDebugUnitTest')
+        $tasks = @(':app:testApi24DebugUnitTest')
     }
     else {
         # Flavors make the aggregate names (lintDebug, testDebugUnitTest, ...) ambiguous to Gradle,
         # so every flavor task is named. The androidTest compile catches broken instrumented tests
         # without needing a device.
-        $tasks = @(
-            ':app:lintLegacyDebug', ':app:lintModernDebug',
-            ':app:testLegacyDebugUnitTest', ':app:testModernDebugUnitTest',
-            ':app:assembleLegacyDebug', ':app:assembleModernDebug',
-            ':app:compileLegacyDebugAndroidTestKotlin', ':app:compileModernDebugAndroidTestKotlin'
-        )
+        $tasks = @()
+        foreach ($apk in $cfg.Android.Apks) {
+            $f = $apk.Flavor.Substring(0, 1).ToUpper() + $apk.Flavor.Substring(1)
+            $tasks += ":app:lint${f}Debug", ":app:test${f}DebugUnitTest", ":app:assemble${f}Debug", ":app:compile${f}DebugAndroidTestKotlin"
+        }
     }
     $result = Invoke-CiTool -Run $Run -FilePath $gradle -Arguments (@('--console=plain') + $tasks) -WorkingDirectory $android `
         -LogFile $Log -TimeoutSeconds $cfg.Timeouts.Gradle
     Assert-CiExit $result 'gradle'
 
     if ($Level -eq 'fast') {
-        $Run.StageDetail = 'legacy debug unit tests'
+        $Run.StageDetail = 'api24 debug unit tests'
     }
     else {
         $count = Test-CiDebugApks -Run $Run -Log $Log
@@ -363,7 +365,7 @@ function Invoke-DeviceStage {
         Start-Sleep -Seconds 1
         $logcat = (& $adbRun @('logcat', '-d')).Output
         if ($logcat -match 'FATAL EXCEPTION') { throw "$pkg crashed after launch (see the device stage log)" }
-        $loaded = $logcat -match 'Native PROTONP core loaded'
+        $loaded = $logcat -match 'Native PHOTONP core loaded'
     }
     if (-not $loaded) { throw "native core did not report loading on $model within 30 s" }
     if (-not (& $adbRun @('shell', 'pidof', $pkg)).Output.Trim()) { throw "$pkg exited after the native core loaded" }

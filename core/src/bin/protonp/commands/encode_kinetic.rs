@@ -1,6 +1,6 @@
 use anyhow::{ensure, Result};
 
-use protonp_core::cli::EncodeKineticArgs;
+use photonp_core::cli::EncodeKineticArgs;
 
 use super::{encode_input, manifest_for, session_config, write_manifest, write_packet};
 

@@ -30,9 +30,9 @@ pwsh -NoProfile -File tools/ci/run.ps1 -Profile fast -Stage rust
 | Stage | What it checks |
 |---|---|
 | `preflight` | Required tools exist. The rust toolchain and components are installed, and it installs missing ones. The NDK clang for each ABI exists. No keystore or local property file is tracked by git. No unresolved `TODO` or `FIXME` in `core/src` and `android/app/src/main/java` (the same rule as the workflow). Reports leftover `TEMP-CAL` lines as a note. |
-| `rust` | `cargo fmt --check`, and in `full` also `cargo clippy -D warnings`. `cargo test --all-features` runs every integration target. Then a release host build. |
-| `native` | Cross-compiles `libprotonp_core.so` for each ABI in `config.psd1`. The output is checked for the right ELF machine type. Builds are cached: an ABI is rebuilt only when the sources, `Cargo.lock`, rustc, the NDK or the API level change. `-ForceNative` rebuilds regardless. |
-| `android` | `fast`: the legacy-flavor debug unit tests. `full`: lint, all unit tests, assemble, and compile the androidTest sources, for every flavor. Then each split APK is checked with `aapt2`: minSdk, version code, and that its native library is the right architecture. |
+| `rust` | `cargo fmt --check`, and in `full` also `cargo clippy -D warnings`. `cargo test --all-features` runs every integration target. `cargo test --release --lib scan::tests` runs the photo lighting and colour matrix, which is release-only because it is too slow in debug. Then a release host build. |
+| `native` | Cross-compiles `libphotonp_core.so` for each ABI in `config.psd1`. The output is checked for the right ELF machine type. Builds are cached: an ABI is rebuilt only when the sources, `Cargo.lock`, rustc, the NDK or the API level change. `-ForceNative` rebuilds regardless. |
+| `android` | `fast`: the api24 debug unit tests. `full`: lint, all unit tests, assemble, and compile the androidTest sources, for every flavor (api22, api24, api30). Then each split APK is checked with `aapt2`: minSdk, version code, and that its native library is the right architecture. |
 | `python` | Builds `protonp`, installs `python/requirements.txt` into `build/ci/venv` (only when it changes), and runs pytest with `PROTONP_BIN` pointing at the new binary. |
 | `device` | Finds the device, picks the newest flavor whose minSdk it meets and a 64-bit ABI when it has one, installs that APK, launches it, and checks that it stays running and that the native core loaded. `-Instrumented` also runs `connected<Flavor>DebugAndroidTest`. |
 

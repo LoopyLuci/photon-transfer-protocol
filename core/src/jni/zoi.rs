@@ -25,7 +25,7 @@ fn throw(env: &mut JNIEnv, message: &str) {
 /// # Safety
 /// `handle` must be 0 or a pointer returned by the matching `nativeCreate` that
 /// has not been released.
-unsafe fn handle_ref<'a, T>(handle: jlong) -> Option<&'a T> {
+pub(super) unsafe fn handle_ref<'a, T>(handle: jlong) -> Option<&'a T> {
     if handle == 0 {
         None
     } else {
@@ -63,7 +63,7 @@ fn write_floats(env: &mut JNIEnv, values: &[f32]) -> Result<jfloatArray, String>
 // ---- M5: shape-colour classifier -------------------------------------------
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiClassifierNative_nativeCreate(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiClassifierNative_nativeCreate(
     mut env: JNIEnv,
     _class: JClass,
     weights: JByteArray,
@@ -91,7 +91,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiClassifierNative_nativeCrea
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiClassifierNative_nativeForward(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiClassifierNative_nativeForward(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -124,7 +124,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiClassifierNative_nativeForw
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiClassifierNative_nativeRelease(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiClassifierNative_nativeRelease(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -137,7 +137,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiClassifierNative_nativeRele
 // ---- M4: chromatic calibrator ------------------------------------------------
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiCalibratorNative_nativeCreate(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiCalibratorNative_nativeCreate(
     mut env: JNIEnv,
     _class: JClass,
     weights: JByteArray,
@@ -159,7 +159,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiCalibratorNative_nativeCrea
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiCalibratorNative_nativeCalibrate(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiCalibratorNative_nativeCalibrate(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -196,7 +196,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiCalibratorNative_nativeCali
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiCalibratorNative_nativeRelease(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiCalibratorNative_nativeRelease(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -208,7 +208,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiCalibratorNative_nativeRele
 // ---- M10: motor synchroniser ---------------------------------------------------
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeCreate(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeCreate(
     mut env: JNIEnv,
     _class: JClass,
     weights: JByteArray,
@@ -230,7 +230,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeCre
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeSuggest(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeSuggest(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -254,7 +254,7 @@ pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeSug
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeRelease(
+pub extern "system" fn Java_com_photonp_ot_ml_zoi_ZoiMotorPolicyNative_nativeRelease(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,

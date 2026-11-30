@@ -5,15 +5,32 @@
 //! photo. The photo is resampled into an ideal tile, which `cgg::decode_tile`
 //! then reads, so the cell classifier never sees the camera's geometry.
 
+use std::time::{Duration, Instant};
+
 use image::{Rgb, RgbImage};
 
-use crate::cgg::{self, Geometry};
+use crate::cgg::{self, CellReader, Geometry};
+use crate::ml::cell_reader;
+use crate::ml::classifier::SymbolClassifier;
+
+/// Longest a single photo may take to search, across every stage. A frame that
+/// is still unread after this is reported as unread, so the camera keeps moving.
+const SEARCH_BUDGET: Duration = Duration::from_millis(3000);
+
+/// Share of the search the classifier may use before the deterministic reader
+/// takes over. A frame the classifier cannot read still leaves the fallback most of
+/// the budget.
+const CLASSIFIER_BUDGET: Duration = Duration::from_millis(2000);
 
 /// Smallest fiducial area in photo pixels. Anything smaller is noise.
 const MIN_AREA: usize = 9;
 
 /// Fraction of a fiducial's bounding box that must be dark.
 const MIN_FILL: f64 = 0.85;
+
+/// The same fraction, for a fiducial the photo's edge cuts off. Its outline is
+/// only partly seen, so the bar is lower.
+const CUT_MIN_FILL: f64 = 0.7;
 
 /// Accepted width-to-height range for a fiducial, allowing for perspective.
 const ASPECT_RANGE: std::ops::RangeInclusive<f64> = 0.7..=1.43;
@@ -25,21 +42,84 @@ pub fn decode_photo(photo: &RgbImage) -> Result<Vec<u8>, String> {
     decode_photo_with(photo, Geometry::DEFAULT)
 }
 
-/// As `decode_photo`, for a tile of the given `geometry`.
+/// As `decode_photo`, for a tile of the given `geometry`. Runs the deterministic
+/// reader only; see [`decode_photo_primary`] for the classifier-first search.
 pub fn decode_photo_with(photo: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, String> {
+    search(photo, geometry, None, Instant::now() + SEARCH_BUDGET)
+}
+
+/// Which reader read a photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// The M5 classifier read every cell.
+    Classifier,
+    /// The classifier did not read the photo, and the deterministic reader did.
+    Deterministic,
+}
+
+/// Reads the tile in `photo` with the M5 classifier first. When the classifier does
+/// not read it, the deterministic reader runs as the fallback, so a photo that the
+/// deterministic reader reads is still read. Without a classifier only the
+/// deterministic reader runs.
+pub fn decode_photo_primary(
+    photo: &RgbImage,
+    geometry: Geometry,
+    classifier: Option<&SymbolClassifier>,
+) -> Result<(Vec<u8>, Reader), String> {
+    let started = Instant::now();
+    if let Some(classifier) = classifier {
+        let read = |patch: &[f32]| cell_reader::read_cell(classifier, patch);
+        let reader: &CellReader<'_> = &read;
+        if let Ok(data) = search(photo, geometry, Some(reader), started + CLASSIFIER_BUDGET) {
+            return Ok((data, Reader::Classifier));
+        }
+    }
+    search(photo, geometry, None, started + SEARCH_BUDGET).map(|data| (data, Reader::Deterministic))
+}
+
+/// Runs the stages in turn, reading each with `read` (or the deterministic reader
+/// when `read` is `None`), until one reads the tile or `deadline` passes.
+fn search(
+    photo: &RgbImage,
+    geometry: Geometry,
+    read: Option<&CellReader<'_>>,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let light = assess_light(photo);
+    let mut errors = Vec::new();
+    for stage in ordered_stages(light) {
+        if Instant::now() > deadline {
+            errors.push("the time budget ran out before the tile was found".to_string());
+            break;
+        }
+        match decode_stage(photo, geometry, stage, read) {
+            Ok(data) => return Ok(data),
+            Err(error) => errors.push(error),
+        }
+    }
+    Err(most_specific(&errors))
+}
+
+/// One pass over the photo with one set of choices from `stage`.
+fn decode_stage(
+    photo: &RgbImage,
+    geometry: Geometry,
+    stage: Stage,
+    read: Option<&CellReader<'_>>,
+) -> Result<Vec<u8>, String> {
     // Levels are set on the whole photo first, so the fiducial threshold, which
     // follows the photo's brightness, works on the same scale as the cells.
-    let photo = &levelled(photo);
-    let found = find_fiducials(photo)?;
-    let ideal = cgg::fiducial_centres(geometry);
-    let size = geometry.cols as u32 * geometry.cell_px;
+    let photo = &set_levels(photo, stage.levels);
+    let found = find_fiducials(photo, stage.dark_scale, stage.erode)?;
 
     // The four orientations are independent, and resampling each one dominates
     // the cost, so they run in parallel. Results are read in turn order, so the
     // answer is the same as a sequential search.
     let attempts: Vec<Option<Result<Vec<u8>, String>>> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..4)
-            .map(|turn| scope.spawn(move || decode_turn(photo, found, ideal, geometry, size, turn)))
+            .map(|turn| {
+                scope.spawn(move || decode_turn(photo, found, geometry, turn, stage.sharpen, read))
+            })
             .collect();
         workers
             .into_iter()
@@ -70,8 +150,8 @@ pub fn decode_photo_with(photo: &RgbImage, geometry: Geometry) -> Result<Vec<u8>
 /// For calibration tools: the photo resampled to the ideal tile for one
 /// orientation, with levels normalised. `None` when no tile is registered.
 pub fn resampled_tile(photo: &RgbImage, geometry: Geometry, turn: usize) -> Option<RgbImage> {
-    let photo = &levelled(photo);
-    let found = find_fiducials(photo).ok()?;
+    let photo = &set_levels(photo, Levels::Stretch);
+    let found = find_fiducials(photo, 0.5, true).ok()?;
     let ideal = cgg::fiducial_centres(geometry);
     let size = geometry.cols as u32 * geometry.cell_px;
     let rotated: [(f64, f64); 4] = std::array::from_fn(|i| found[(i + turn) % 4]);
@@ -85,15 +165,25 @@ pub fn resampled_tile(photo: &RgbImage, geometry: Geometry, turn: usize) -> Opti
 fn decode_turn(
     photo: &RgbImage,
     found: [(f64, f64); 4],
-    ideal: [(f64, f64); 4],
     geometry: Geometry,
-    size: u32,
     turn: usize,
+    sharpen: Sharpen,
+    read: Option<&CellReader<'_>>,
 ) -> Option<Result<Vec<u8>, String>> {
+    let ideal = cgg::fiducial_centres(geometry);
+    let size = geometry.cols as u32 * geometry.cell_px;
     let rotated: [(f64, f64); 4] = std::array::from_fn(|i| found[(i + turn) % 4]);
     let h = solve_homography(ideal, rotated)?;
-    let tile = resample(photo, &h, size, size);
-    Some(cgg::decode_tile(&tile, geometry))
+    let mut tile = resample(photo, &h, size, size);
+    if let Some(sigma) = sharpen.sigma() {
+        // A defocused photo blurs every cell edge. Unsharp masking restores
+        // enough edge contrast for the shape reader on those tiles.
+        tile = image::imageops::unsharpen(&tile, sigma, 0);
+    }
+    Some(match read {
+        Some(read) => cgg::decode_tile_classified(&tile, geometry, read),
+        None => cgg::decode_tile(&tile, geometry),
+    })
 }
 
 /// A connected run of dark pixels, with the sums needed for its centre.
@@ -116,6 +206,44 @@ impl Blob {
         )
     }
 
+    /// The centre of a fiducial that the photo's edge cuts off, from the part
+    /// that is visible. The uncut side of the blob is the fiducial's full size, so
+    /// the true centre lies that far in from the visible edge. `None` when the blob
+    /// is not a solid square cut along one side.
+    fn cut_fiducial_centre(&self, width: usize, height: usize) -> Option<(f64, f64)> {
+        let cut_top = self.min_y == 0;
+        let cut_bottom = self.max_y + 1 == height;
+        let cut_left = self.min_x == 0;
+        let cut_right = self.max_x + 1 == width;
+        let full_width = self.max_x - self.min_x + 1;
+        let full_height = self.max_y - self.min_y + 1;
+        let fill = self.area as f64 / (full_width * full_height) as f64;
+        if self.area < MIN_AREA || fill < CUT_MIN_FILL {
+            return None;
+        }
+        let centre_x = (self.min_x + self.max_x + 1) as f64 / 2.0;
+        let centre_y = (self.min_y + self.max_y + 1) as f64 / 2.0;
+        if (cut_top ^ cut_bottom) && !(cut_left || cut_right) {
+            let size = full_width as f64;
+            let y = if cut_top {
+                (self.max_y + 1) as f64 - size / 2.0
+            } else {
+                self.min_y as f64 + size / 2.0
+            };
+            Some((centre_x, y))
+        } else if (cut_left ^ cut_right) && !(cut_top || cut_bottom) {
+            let size = full_height as f64;
+            let x = if cut_left {
+                (self.max_x + 1) as f64 - size / 2.0
+            } else {
+                self.min_x as f64 + size / 2.0
+            };
+            Some((x, centre_y))
+        } else {
+            None
+        }
+    }
+
     fn is_fiducial_like(&self) -> bool {
         let width = self.max_x - self.min_x + 1;
         let height = self.max_y - self.min_y + 1;
@@ -130,15 +258,23 @@ impl Blob {
 /// Fiducials sit at the extreme corners of the tile. Each corner is the
 /// candidate furthest towards that corner, so dark glyphs inside the grid,
 /// which lie further from the corners, never win.
-fn find_fiducials(photo: &RgbImage) -> Result<[(f64, f64); 4], String> {
+fn find_fiducials(
+    photo: &RgbImage,
+    dark_scale: f64,
+    erode_pass: bool,
+) -> Result<[(f64, f64); 4], String> {
     let (width, height) = (photo.width() as usize, photo.height() as usize);
     let value: Vec<u8> = photo
         .pixels()
         .map(|pixel| pixel.0.into_iter().max().unwrap_or(0))
         .collect();
-    let threshold = dark_threshold(&value);
+    let threshold = dark_threshold(&value, dark_scale);
     let dark: Vec<bool> = value.iter().map(|&v| v <= threshold).collect();
-    let mut dark = erode(&dark, width, height);
+    let mut dark = if erode_pass {
+        erode(&dark, width, height)
+    } else {
+        dark
+    };
 
     let blobs = dark_blobs(&mut dark, width, height);
     let candidates: Vec<&Blob> = blobs
@@ -146,14 +282,23 @@ fn find_fiducials(photo: &RgbImage) -> Result<[(f64, f64); 4], String> {
         .filter(|blob| blob.is_fiducial_like())
         .collect();
     // The four fiducials are the largest solid squares. Dark glyphs and specks
-    // outside the tile are much smaller, so only candidates close to the
-    // largest size are kept.
+    // outside the tile are much smaller, so only candidates near the largest
+    // size are kept. Perspective shrinks the far fiducials by the square of
+    // their distance, so the bound is a quarter rather than a half.
     let largest = candidates.iter().map(|blob| blob.area).max().unwrap_or(0);
-    let centres: Vec<(f64, f64)> = candidates
+    let mut centres: Vec<(f64, f64)> = candidates
         .iter()
-        .filter(|blob| blob.area * 2 >= largest)
+        .filter(|blob| blob.area * 4 >= largest)
         .map(|blob| blob.centre())
         .collect();
+    // A fiducial cut off by the photo's edge is not a fiducial-like blob, so it
+    // is found from its visible part instead.
+    centres.extend(
+        blobs
+            .iter()
+            .filter(|blob| !blob.is_fiducial_like() && blob.area * 4 >= largest)
+            .filter_map(|blob| blob.cut_fiducial_centre(width, height)),
+    );
     if centres.len() < 4 {
         return Err(format!(
             "found {} fiducial candidates, need 4",
@@ -267,13 +412,14 @@ fn dark_blobs(dark: &mut [bool], width: usize, height: usize) -> Vec<Blob> {
     blobs
 }
 
-/// Threshold for "dark": half the 95th-percentile brightness of the photo.
+/// Threshold for "dark": `scale` times the 95th-percentile brightness of the photo.
 ///
 /// The screen's white background sets the scale, so the threshold follows
 /// exposure. Black fiducials stay below it, and the brightest channel of every
 /// palette colour stays above it. Otsu's method and the histogram tails both
-/// fail here, because the fiducials cover well under 1% of the photo.
-fn dark_threshold(values: &[u8]) -> u8 {
+/// fail here, because the fiducials cover well under 1% of the photo. A stage
+/// with a higher `scale` admits paler fiducial edges, for a blurred or dim photo.
+fn dark_threshold(values: &[u8], scale: f64) -> u8 {
     let mut histogram = [0usize; 256];
     for &value in values {
         histogram[usize::from(value)] += 1;
@@ -286,7 +432,7 @@ fn dark_threshold(values: &[u8]) -> u8 {
             seen >= target
         })
         .unwrap_or(255);
-    (white / 2) as u8
+    (white as f64 * scale).round().min(255.0) as u8
 }
 
 /// Solves for the homography that maps each `from` point onto its `to` point.
@@ -339,6 +485,237 @@ fn resample(source: &RgbImage, h: &[f64; 8], width: u32, height: u32) -> RgbImag
         }
     }
     out
+}
+
+/// How the photo's levels are set before the tile is searched for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Levels {
+    /// Each channel stretched so its darkest and brightest 1% span the full range.
+    Stretch,
+    /// Stretched, then with the shadows lifted by a gamma below one, for a dim photo.
+    Lift,
+    /// The photo as the camera gave it.
+    Plain,
+}
+
+/// One set of choices for finding and sampling the tile. The decoder tries the
+/// stages in turn, until one reads the tile.
+#[derive(Clone, Copy, Debug)]
+struct Stage {
+    levels: Levels,
+    /// Fraction of the photo's white below which a pixel counts as dark.
+    dark_scale: f64,
+    /// Whether dark pixels are eroded before the fiducials are looked for.
+    erode: bool,
+    /// How the resampled tile is sharpened before it is read.
+    sharpen: Sharpen,
+}
+
+/// Unsharp masking strength for a defocused photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sharpen {
+    Off,
+    /// Restores the edges of a slightly defocused cell.
+    Mild,
+    /// For a photo defocused enough that the mild pass leaves the header unread.
+    Strong,
+}
+
+impl Sharpen {
+    fn sigma(self) -> Option<f32> {
+        match self {
+            Sharpen::Off => None,
+            Sharpen::Mild => Some(1.2),
+            Sharpen::Strong => Some(2.2),
+        }
+    }
+}
+
+impl Stage {
+    /// True when this stage addresses the photo's measured condition.
+    fn suits(self, light: Light) -> bool {
+        (light.dim && self.levels == Levels::Lift)
+            || (light.glare && self.dark_scale >= 0.6)
+            || (light.blurred && self.sharpen != Sharpen::Off)
+    }
+}
+
+/// The photo's lighting and sharpness, measured before any stage runs. It only
+/// sets the order of the stages: every stage still runs when the earlier ones fail.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Light {
+    /// Paper white is well short of full scale, so the room is dim.
+    dim: bool,
+    /// A large share of the photo is clipped to full scale.
+    glare: bool,
+    /// Neighbouring pixels differ little, so the photo is out of focus.
+    blurred: bool,
+    /// The measurements, for diagnosis.
+    white: u8,
+    clipped: f64,
+    edge: f64,
+}
+
+/// The stages, default first. Each one changes a single choice from the default
+/// or adds one, so a failure points at the choice that did not suit the photo.
+const STAGES: [Stage; 11] = [
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.5,
+        erode: true,
+        sharpen: Sharpen::Off,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.7,
+        erode: true,
+        sharpen: Sharpen::Off,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.5,
+        erode: true,
+        sharpen: Sharpen::Mild,
+    },
+    Stage {
+        levels: Levels::Lift,
+        dark_scale: 0.5,
+        erode: true,
+        sharpen: Sharpen::Off,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.7,
+        erode: true,
+        sharpen: Sharpen::Mild,
+    },
+    Stage {
+        levels: Levels::Lift,
+        dark_scale: 0.6,
+        erode: true,
+        sharpen: Sharpen::Mild,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.5,
+        erode: false,
+        sharpen: Sharpen::Mild,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.35,
+        erode: true,
+        sharpen: Sharpen::Mild,
+    },
+    Stage {
+        levels: Levels::Plain,
+        dark_scale: 0.5,
+        erode: true,
+        sharpen: Sharpen::Off,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.85,
+        erode: false,
+        sharpen: Sharpen::Mild,
+    },
+    Stage {
+        levels: Levels::Stretch,
+        dark_scale: 0.6,
+        erode: true,
+        sharpen: Sharpen::Strong,
+    },
+];
+
+/// The stages, with the ones that suit the photo's measured condition first.
+/// The sort is stable, so with nothing to suit the default order is kept.
+fn ordered_stages(light: Light) -> Vec<Stage> {
+    let mut stages = STAGES.to_vec();
+    stages.sort_by_key(|stage| !stage.suits(light));
+    stages
+}
+
+/// Measures the photo's white, clipped share and edge sharpness from a sample of
+/// its pixels. Cheap enough to run on every photo.
+fn assess_light(photo: &RgbImage) -> Light {
+    let (width, height) = (photo.width() as usize, photo.height() as usize);
+    let max_channel = |x: usize, y: usize| {
+        let pixel = photo.get_pixel(x as u32, y as u32).0;
+        pixel.into_iter().max().unwrap_or(0)
+    };
+    let mut values: Vec<u8> = Vec::new();
+    let mut clipped = 0usize;
+    for y in (0..height).step_by(4) {
+        for x in (0..width).step_by(4) {
+            let value = max_channel(x, y);
+            values.push(value);
+            clipped += usize::from(value >= 250);
+        }
+    }
+    if values.is_empty() {
+        return Light::default();
+    }
+    values.sort_unstable();
+    let white = values[values.len() * 95 / 100];
+
+    let mut step_sum = 0u64;
+    let mut steps = 0u64;
+    for y in (0..height).step_by(4) {
+        for x in (0..width.saturating_sub(1)).step_by(4) {
+            step_sum += u64::from(max_channel(x, y).abs_diff(max_channel(x + 1, y)));
+            steps += 1;
+        }
+    }
+    let edge = step_sum as f64 / steps.max(1) as f64;
+    let clipped = clipped as f64 / values.len() as f64;
+    Light {
+        dim: white < 170,
+        glare: clipped > 0.12,
+        blurred: edge < 4.0,
+        white,
+        clipped,
+        edge,
+    }
+}
+
+/// The error that says most about the photo. A tile whose header was read is
+/// more informative than a photo where no tile was registered at all.
+fn most_specific(errors: &[String]) -> String {
+    fn rank(error: &str) -> u8 {
+        if error.contains("damaged") {
+            3
+        } else if error.contains("not a CGG tile") {
+            2
+        } else if error.contains("fiducial") {
+            1
+        } else {
+            0
+        }
+    }
+    errors
+        .iter()
+        .max_by_key(|error| rank(error))
+        .cloned()
+        .unwrap_or_else(|| "no tile could be registered in the photo".to_string())
+}
+
+/// The photo with its levels set as `levels` says.
+fn set_levels(photo: &RgbImage, levels: Levels) -> RgbImage {
+    match levels {
+        Levels::Plain => photo.clone(),
+        Levels::Stretch => levelled(photo),
+        Levels::Lift => {
+            let mut out = levelled(photo);
+            let lut: [u8; 256] =
+                std::array::from_fn(|v| (255.0 * (v as f64 / 255.0).powf(0.6)).round() as u8);
+            for pixel in out.pixels_mut() {
+                for channel in pixel.0.iter_mut() {
+                    *channel = lut[usize::from(*channel)];
+                }
+            }
+            out
+        }
+    }
 }
 
 /// A copy of `photo` with its levels stretched by `normalise_levels`.
@@ -515,6 +892,356 @@ mod tests {
         let photo = photograph(&tile(&data), 900, FRONTAL, 0.0, 1.0);
         let turned = imageops::rotate90(&photo);
         assert_eq!(decode_photo(&turned).unwrap(), data);
+    }
+
+    /// How a camera sees the screen: exposure and colour gains per channel, the
+    /// camera's gamma, lifted blacks from glare on the glass, sensor noise, and
+    /// defocus. `quad` is where the camera sees the screen.
+    struct Condition {
+        name: &'static str,
+        gain: [f64; 3],
+        gamma: f64,
+        lift: f64,
+        noise: f64,
+        blur: f32,
+        quad: [(f64, f64); 4],
+        /// The screen's colour response: each output channel is a mix of the input.
+        mix: [[f64; 3]; 3],
+        /// How much the screen washes its colours toward white, from 0 to 1.
+        desat: f64,
+        /// The tile's side on the screen, in screen pixels. A smaller tile is a
+        /// tile seen from further away.
+        shown: u32,
+    }
+
+    const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    const NEUTRAL: Condition = Condition {
+        name: "normal light",
+        gain: [1.0, 1.0, 1.0],
+        gamma: 1.0,
+        lift: 0.0,
+        noise: 10.0,
+        blur: 0.0,
+        quad: FRONTAL,
+        mix: IDENTITY,
+        desat: 0.0,
+        shown: 900,
+    };
+
+    fn photograph_under(tile: &RgbImage, condition: &Condition, seed: u32) -> RgbImage {
+        let mut screen = RgbImage::from_pixel(1920, 1080, Rgb([255, 255, 255]));
+        let side = condition.shown;
+        let mut shown = imageops::resize(tile, side, side, FilterType::Triangle);
+        for pixel in shown.pixels_mut() {
+            let input = pixel.0.map(f64::from);
+            for (channel, value) in pixel.0.iter_mut().enumerate() {
+                let mixed: f64 = (0..3).map(|c| condition.mix[channel][c] * input[c]).sum();
+                let washed = mixed * (1.0 - condition.desat) + 255.0 * condition.desat;
+                *value = washed.clamp(0.0, 255.0).round() as u8;
+            }
+        }
+        // The tile stays centred on the screen whatever its size.
+        let offset = (960 - side / 2, 540 - side / 2);
+        imageops::replace(
+            &mut screen,
+            &shown,
+            i64::from(offset.0),
+            i64::from(offset.1),
+        );
+        let camera_frame = [(0.0, 0.0), (1024.0, 0.0), (1024.0, 1024.0), (0.0, 1024.0)];
+        let h = solve_homography(camera_frame, condition.quad).expect("camera quad is valid");
+        let mut photo = resample(&screen, &h, 1024, 1024);
+        if condition.blur > 0.0 {
+            photo = imageops::blur(&photo, condition.blur);
+        }
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(0x9E37_79B9);
+        for pixel in photo.pixels_mut() {
+            for (channel, value) in pixel.0.iter_mut().enumerate() {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = f64::from((state >> 24) % 21) - 10.0;
+                let x = f64::from(*value) / 255.0;
+                let x = condition.lift + (1.0 - condition.lift) * x;
+                let x = (x * condition.gain[channel]).min(1.0).powf(condition.gamma);
+                let out = x * 255.0 + noise * condition.noise / 10.0;
+                *value = out.clamp(0.0, 255.0).round() as u8;
+            }
+        }
+        photo
+    }
+
+    fn payload_seeded(seed: u32) -> Vec<u8> {
+        let capacity =
+            cgg::payload_capacity(crate::codec::AlphabetMode::Dense64, Geometry::DEFAULT).unwrap();
+        let mut state = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        (0..capacity)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// The conditions a tile must survive. Each one is a plausible way a phone
+    /// camera sees a screen, from a dim room to a blown-out window behind it.
+    fn conditions() -> Vec<Condition> {
+        // A screen whose blue reads a little purple and whose red reads orange.
+        let drifted = [[1.0, 0.0, 0.12], [0.10, 1.0, 0.0], [0.18, 0.0, 1.0]];
+        vec![
+            NEUTRAL,
+            Condition {
+                name: "dim room",
+                gain: [0.42; 3],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "very dim",
+                gain: [0.25; 3],
+                noise: 14.0,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "dim, camera gamma",
+                gain: [0.5; 3],
+                gamma: 1.8,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "dim with glare",
+                gain: [0.3; 3],
+                lift: 0.25,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "dim, heavy noise",
+                gain: [0.4; 3],
+                noise: 40.0,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "dim and defocused",
+                gain: [0.4; 3],
+                blur: 1.4,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "blown out",
+                gain: [1.7; 3],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "blown, warm",
+                gain: [2.0, 1.6, 1.1],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "warm white balance",
+                gain: [1.0, 0.86, 0.66],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "cool white balance",
+                gain: [0.72, 0.9, 1.0],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "glare on glass",
+                lift: 0.22,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "defocused",
+                blur: 1.6,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "washed-out screen",
+                desat: 0.35,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "screen gamut drift",
+                mix: drifted,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "heavy sensor noise",
+                gain: [0.8; 3],
+                noise: 40.0,
+                ..NEUTRAL
+            },
+            Condition {
+                name: "angled",
+                quad: [
+                    (480.0, 60.0),
+                    (1440.0, 35.0),
+                    (1465.0, 1015.0),
+                    (465.0, 1040.0),
+                ],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "steep angle",
+                quad: [
+                    (420.0, 120.0),
+                    (1500.0, 20.0),
+                    (1520.0, 1040.0),
+                    (400.0, 1000.0),
+                ],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "tile at arm's length plus",
+                shown: 560,
+                ..NEUTRAL
+            },
+        ]
+    }
+
+    /// Reads each condition `TRIALS` times and returns the report and the names of
+    /// the conditions that were not read every time.
+    fn read_report(conditions: &[Condition]) -> (String, Vec<&'static str>) {
+        const TRIALS: u32 = 2;
+        let mut report = String::new();
+        let mut failed = Vec::new();
+        for condition in conditions {
+            let mut read = 0;
+            let mut last_error = String::new();
+            for trial in 0..TRIALS {
+                let data = payload_seeded(trial);
+                let photo = photograph_under(&tile(&data), condition, trial);
+                match decode_photo(&photo) {
+                    Ok(bytes) if bytes == data => read += 1,
+                    Ok(_) => last_error = "decoded a different payload".to_string(),
+                    Err(error) => last_error = error,
+                }
+            }
+            report.push_str(&format!(
+                "{:<26} {read}/{TRIALS}  {last_error}\n",
+                condition.name
+            ));
+            if read < TRIALS {
+                failed.push(condition.name);
+            }
+        }
+        (report, failed)
+    }
+
+    /// The conditions the decoder must read. Release builds only: each failing
+    /// photo runs every stage, which is too slow for an unoptimised test build.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "run with cargo test --release")]
+    fn reads_under_the_lighting_and_colour_conditions_a_phone_meets() {
+        let (report, failed) = read_report(&conditions());
+        println!("{report}");
+        assert!(failed.is_empty(), "conditions not read:\n{report}");
+    }
+
+    /// Where the decoder stops working. Printed, not asserted: these are the
+    /// limits that exposure control and holding still have to cover.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "run with cargo test --release")]
+    fn reports_the_limits_of_the_decoder() {
+        let limits = [
+            Condition {
+                name: "extreme blow-out (2.6x)",
+                gain: [2.6; 3],
+                ..NEUTRAL
+            },
+            Condition {
+                name: "hard defocus (2.4 px)",
+                blur: 2.4,
+                ..NEUTRAL
+            },
+        ];
+        let (report, _) = read_report(&limits);
+        println!("decoder limits:\n{report}");
+    }
+
+    /// The classifier-first search under the phone conditions, against the
+    /// deterministic reader alone. The fallback means the classifier-first search
+    /// must read at least what the deterministic reader reads. Needs
+    /// `PROTONP_ML_MODELS`; release builds only.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "run with cargo test --release")]
+    fn classifier_first_reads_at_least_what_the_deterministic_reader_reads() {
+        let Some(dir) = std::env::var_os("PROTONP_ML_MODELS") else {
+            eprintln!("PROTONP_ML_MODELS not set; skipping the classifier-first check");
+            return;
+        };
+        let weights = std::fs::read(std::path::PathBuf::from(dir).join("m05_classifier_f32.bin"))
+            .expect("M05 weights");
+        let classifier = SymbolClassifier::new(&weights, 64, 1.325).expect("M05 loads");
+
+        let mut report = String::new();
+        let mut regressions = Vec::new();
+        for condition in &conditions() {
+            let (mut by_classifier, mut by_fallback, mut deterministic) = (0, 0, 0);
+            for trial in 0..2 {
+                let data = payload_seeded(trial);
+                let photo = photograph_under(&tile(&data), condition, trial);
+                if decode_photo(&photo).is_ok_and(|bytes| bytes == data) {
+                    deterministic += 1;
+                }
+                if let Ok((bytes, reader)) =
+                    decode_photo_primary(&photo, Geometry::DEFAULT, Some(&classifier))
+                {
+                    if bytes == data {
+                        match reader {
+                            Reader::Classifier => by_classifier += 1,
+                            Reader::Deterministic => by_fallback += 1,
+                        }
+                    }
+                }
+            }
+            report.push_str(&format!(
+                "{:<26} classifier {by_classifier}/2  fallback {by_fallback}/2  deterministic alone {deterministic}/2\n",
+                condition.name
+            ));
+            if by_classifier + by_fallback < deterministic {
+                regressions.push(condition.name);
+            }
+        }
+        println!("{report}");
+        assert!(
+            regressions.is_empty(),
+            "classifier-first read less than the deterministic reader under {regressions:?}:\n{report}"
+        );
+    }
+
+    /// Time per frontal photo: the classifier-first read against the deterministic
+    /// reader alone. Printed only. Needs `PROTONP_ML_MODELS`; release builds only.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "run with cargo test --release")]
+    fn photo_read_time_with_and_without_the_classifier() {
+        let Some(dir) = std::env::var_os("PROTONP_ML_MODELS") else {
+            eprintln!("PROTONP_ML_MODELS not set; skipping the timing");
+            return;
+        };
+        let weights = std::fs::read(std::path::PathBuf::from(dir).join("m05_classifier_f32.bin"))
+            .expect("M05 weights");
+        let classifier = SymbolClassifier::new(&weights, 64, 1.325).expect("M05 loads");
+        let data = payload_seeded(0);
+        let photo = photograph(&tile(&data), 900, FRONTAL, 0.0, 1.0);
+        const RUNS: u32 = 5;
+
+        let started = Instant::now();
+        for _ in 0..RUNS {
+            assert_eq!(decode_photo(&photo).unwrap(), data);
+        }
+        let deterministic_ms = started.elapsed().as_secs_f64() * 1000.0 / f64::from(RUNS);
+
+        let started = Instant::now();
+        for _ in 0..RUNS {
+            let (bytes, reader) =
+                decode_photo_primary(&photo, Geometry::DEFAULT, Some(&classifier)).unwrap();
+            assert_eq!(bytes, data);
+            assert_eq!(reader, Reader::Classifier);
+        }
+        let classifier_ms = started.elapsed().as_secs_f64() * 1000.0 / f64::from(RUNS);
+        println!(
+            "frontal photo, mean of {RUNS}: deterministic {deterministic_ms:.1} ms, classifier-first {classifier_ms:.1} ms"
+        );
     }
 
     #[test]

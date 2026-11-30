@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use protonp_core::ml::motor::{MotorPolicy, FACES_PER_REVOLUTION, MIN_HZ};
-use protonp_core::ml::pzm::Mlp;
+use photonp_core::ml::motor::{MotorPolicy, FACES_PER_REVOLUTION, MIN_HZ};
+use photonp_core::ml::pzm::Mlp;
 use serde_json::Value;
 
 #[test]
@@ -38,11 +38,17 @@ fn m10_matches_numpy_and_respects_face_rate() {
         let expected = case["output"].as_f64().expect("output") as f32;
 
         let raw = mlp.forward(&input).expect("forward")[0];
-        assert!((raw - expected).abs() < 1e-3, "raw {raw} differs from NumPy {expected}");
+        assert!(
+            (raw - expected).abs() < 1e-3,
+            "raw {raw} differs from NumPy {expected}"
+        );
 
         let (fps, decode, blur, current) = (input[0], input[1], input[2], input[3]);
         let hz = policy.suggest(fps, decode, blur, current).expect("suggest");
-        let limit = (fps / FACES_PER_REVOLUTION).min(1.5).max(MIN_HZ);
-        assert!(hz >= MIN_HZ && hz <= limit + 1e-6, "{hz} Hz breaks the face-rate limit {limit}");
+        let limit = (fps / FACES_PER_REVOLUTION).clamp(MIN_HZ, 1.5);
+        assert!(
+            hz >= MIN_HZ && hz <= limit + 1e-6,
+            "{hz} Hz breaks the face-rate limit {limit}"
+        );
     }
 }

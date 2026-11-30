@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cgg;
-use protonp_core::cli::EncodeTileArgs;
+use photonp_core::cgg;
+use photonp_core::cli::EncodeTileArgs;
 
 /// Writes a small file into one CGG tile saved as a PNG.
 pub fn run(args: EncodeTileArgs) -> Result<()> {

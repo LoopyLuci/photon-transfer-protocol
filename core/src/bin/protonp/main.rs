@@ -1,5 +1,5 @@
 use clap::Parser;
-use protonp_core::cli::{Cli, Command};
+use photonp_core::cli::{Cli, Command};
 
 mod commands;
 

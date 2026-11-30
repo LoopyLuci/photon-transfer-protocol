@@ -107,6 +107,9 @@ jobs:
       - name: Host tests
         working-directory: core
         run: cargo test --all-features
+      - name: Photo scan matrix (release)
+        working-directory: core
+        run: cargo test --release --lib scan::tests
       - name: CLI integration tests
         working-directory: core
         run: cargo test --test cli
@@ -125,7 +128,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
       - uses: dtolnay/rust-toolchain@stable
-      # The JVM round-trip tests load libprotonp_core from core/target/release
+      # The JVM round-trip tests load libphotonp_core from core/target/release
       # and are skipped when it is missing, so build it first.
       - name: Build the host native core
         working-directory: core
@@ -176,7 +179,7 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
-      # The per-ABI APKs ship libprotonp_core.so from src/main/jniLibs, which is
+      # The per-ABI APKs ship libphotonp_core.so from src/main/jniLibs, which is
       # not committed (see .gitignore), so build it for both ABIs here.
       - name: Build the native core for each ABI
         working-directory: core

@@ -1,8 +1,8 @@
 use anyhow::{bail, Context, Result};
 use std::fs;
 
-use protonp_core::cli::DecodeArgs;
-use protonp_core::codec::{Decoder, SessionConfig};
+use photonp_core::cli::DecodeArgs;
+use photonp_core::codec::{Decoder, SessionConfig};
 
 use super::{collect_packet_files, load_key};
 

@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use protonp_core::ml::deepsets::DeepSets;
+use photonp_core::ml::deepsets::DeepSets;
 use serde_json::Value;
 
 fn floats(value: &Value) -> Vec<f32> {
@@ -34,7 +34,11 @@ fn m04_matches_numpy_reference() {
 
     let net = DeepSets::parse(&weights).expect("valid PZS1 file");
     assert_eq!(net.element_dim(), 6, "one pilot is six packed values");
-    assert_eq!(net.output_dim(), 14, "12 affine values, residual, usable count");
+    assert_eq!(
+        net.output_dim(),
+        14,
+        "12 affine values, residual, usable count"
+    );
 
     for case in fixture["cases"].as_array().expect("cases") {
         let input = floats(&case["input"]);

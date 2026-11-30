@@ -1,4 +1,4 @@
-"""Linker shim for building libprotonp_core.so with the Android NDK on Windows.
+"""Linker shim for building libphotonp_core.so with the Android NDK on Windows.
 
 rustc 1.99 appends `--eh-frame-hdr=llvm` to the link command. The NDK clang
 drivers (26.3 and 27.0) reject that spelling with "unsupported option". The

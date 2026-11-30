@@ -49,7 +49,11 @@ impl From<PzmError> for ClassifierError {
 
 impl SymbolClassifier {
     /// Loads a PZM1 classifier whose output size must equal `alphabet_size`.
-    pub fn new(weights: &[u8], alphabet_size: usize, temperature: f32) -> Result<Self, ClassifierError> {
+    pub fn new(
+        weights: &[u8],
+        alphabet_size: usize,
+        temperature: f32,
+    ) -> Result<Self, ClassifierError> {
         if !(temperature.is_finite() && temperature > 0.0) {
             return Err(ClassifierError::BadTemperature(temperature));
         }

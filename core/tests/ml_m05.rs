@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use protonp_core::ml::classifier::SymbolClassifier;
-use protonp_core::ml::pzm::Mlp;
+use photonp_core::ml::classifier::SymbolClassifier;
+use photonp_core::ml::pzm::Mlp;
 use serde_json::Value;
 
 fn floats(value: &Value) -> Vec<f32> {
@@ -34,7 +34,11 @@ fn m05_matches_numpy_reference() {
     let weights = std::fs::read(PathBuf::from(dir).join(model_name)).expect("model file");
 
     let mlp = Mlp::parse(&weights).expect("valid PZM1 file");
-    assert_eq!(mlp.output_dim(), 64, "M05 has one output per Dense64 symbol");
+    assert_eq!(
+        mlp.output_dim(),
+        64,
+        "M05 has one output per Dense64 symbol"
+    );
 
     let classifier = SymbolClassifier::new(&weights, 64, 1.0).expect("classifier loads");
     for case in fixture["cases"].as_array().expect("cases") {

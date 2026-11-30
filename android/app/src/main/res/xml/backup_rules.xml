@@ -4,8 +4,8 @@
       Preferences are device-local: transfer statistics and the last-used
       motor MAC address should not follow the user to a new device.
     -->
-    <exclude domain="sharedpref" path="protonp_preferences.preferences_pb" />
-    <exclude domain="sharedpref" path="protonp_prefs.xml" />
+    <exclude domain="sharedpref" path="photonp_preferences.preferences_pb" />
+    <exclude domain="sharedpref" path="photonp_prefs.xml" />
 
     <!-- Received files can be gigabytes; never back them up -->
     <exclude domain="file" path="received/" />

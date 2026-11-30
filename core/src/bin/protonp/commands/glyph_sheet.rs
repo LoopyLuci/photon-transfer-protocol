@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cgg;
-use protonp_core::cli::GlyphSheetArgs;
+use photonp_core::cgg;
+use photonp_core::cli::GlyphSheetArgs;
 
 /// Writes the CGG glyph set to a PNG so the defaults can be reviewed.
 pub fn run(args: GlyphSheetArgs) -> Result<()> {

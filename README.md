@@ -20,7 +20,7 @@ Photon Transfer Protocol splits data into three transport systems:
 
 1. **Pre-processing** — zstd/XZ compression → SHA-256 hashing → AES-256-GCM encryption
 2. **Fountain coding** — LT codes (first priority) + RaptorQ for redundancy
-3. **CGG modulation** — 16 geometric shapes × 4-8 colors = 65-128 distinct symbols
+3. **CGG modulation** — 16 geometric shapes × 4 pure inks = 64 distinct symbols
 4. **Display streaming** — 60-120 FPS output synchronized to display refresh
 5. **Capture/decode** — CameraX + JNI native decoder pool (saturates 60 FPS)
 6. **Reconstruction** — Peeling decoder → SHA-256 verification → reassembly
@@ -108,8 +108,8 @@ protonp inspect ./packets/packet-00000.bin
 protonp encode-qr --input note.txt --output note.png
 protonp decode-qr --input note.png --output restored.txt
 
-# Put one small file into a CGG tile PNG (dense64 by default; dense-plus128 holds more per tile)
-protonp encode-tile --input note.txt --output note-tile.png --alphabet dense-plus128
+# Put one small file into a CGG tile PNG (16 shapes × 4 pure inks, 64 symbols)
+protonp encode-tile --input note.txt --output note-tile.png
 protonp decode-tile --input note-tile.png --output restored.txt
 
 # Spread a file over a directory of tile PNGs, one fountain packet per tile; decode skips unreadable tiles
@@ -143,14 +143,15 @@ The app finds `protonp` in this order: the `PROTONP_BIN` environment variable,
 
 `encode-static` writes `.bin` packet files. `encode-tiles` writes one fountain
 packet per CGG tile PNG, and `decode-tiles` rebuilds the file from whichever tiles
-read back. The Android app cannot read CGG tiles yet.
+read back. The Android app reads CGG tiles from camera frames: M5 reads every cell
+first, and the deterministic reader is the fallback (see the status table).
 
 ### CGG tiles
 
 A tile is a 64 × 64 grid of 16 px cells, 1024 × 1024 px, with a solid black 2 × 2
 fiducial in each corner. Each cell holds one glyph: the low four bits pick one of
-16 shapes and the high bits pick a palette colour. Dense64 uses colours 0–3
-(6 bits per cell). DensePlus128 uses colours 0–7 (7 bits).
+16 shapes and the high bits pick one of four pure inks (red, green, blue, black).
+That is 6 bits per cell.
 
 Version 2 (written by `encode-tile`) has a header of 42 bytes: magic `CGG`,
 version byte `2`, mode, body check bytes, payload length and SHA-256. The header
@@ -160,16 +161,15 @@ bytes, interleaved byte by byte across codewords so a burst of bad cells is
 shared between them. Version 1 tiles (magic `CGG1`, 32 check bytes, no
 interleaving) still decode.
 
-Version 2 replaces the star with a diamond. The palette is unchanged, with all
-eight colours kept. The body check byte default (`DEFAULT_BODY_PARITY` in
+Version 2 replaces the star with a diamond. The palette is four pure inks. The body check byte default (`DEFAULT_BODY_PARITY` in
 `core/src/cgg.rs`) is 64 and is approved, but it is still to be re-derived from
 more device frames. It covers the worst codeword measured on one real Dense64
 tile with a 2.3× margin.
 
-Measured weak pair: on device captures of Dense64 tiles, green is read as black,
-about 30 cells per frame. If later frames confirm it, the fix is to choose the
-four Dense64 colours for camera separation. That is a palette decision and goes
-to the user.
+Palette: the four inks are pure red, green, blue and black, chosen so that no ink
+lies near a blend of two others. On device, the earlier green (40, 160, 60) was
+read as black about 30 cells per frame. The brighter green (30, 185, 60) is meant
+to fix that, and it still needs a device check.
 
 The glyph outlines and colour values are not fixed by the spec, so they are
 defined in `core/src/cgg.rs` (`SHAPES`, `PALETTE`, `Shape::contains`). Changing
@@ -187,10 +187,10 @@ read with another. Run `protonp glyph-sheet` to see the current set.
 | Kotlin LT codec (fallback, `LtFountainCodec`) | Implemented; reads and writes the same PTP2 packets as Rust (plain bodies only, checked against Rust golden packets) |
 | RaptorQ | Not implemented (Kotlin adapter only) |
 | QR fallback: `encode-qr` / `decode-qr`, one code per file (at most 2917 bytes) | Implemented, round-trip tested |
-| CGG tiles: `encode-tile` / `decode-tile`, `encode-tiles` / `decode-tiles` (one fountain packet per tile; unreadable tiles are skipped), `glyph-sheet` | Implemented for Dense64 and DensePlus128 with our glyph defaults (see CGG tiles above), PNG round-trip tested. Readable52 glyphs and camera read are not implemented |
+| CGG tiles: `encode-tile` / `decode-tile`, `encode-tiles` / `decode-tiles` (one fountain packet per tile; unreadable tiles are skipped), `glyph-sheet` | Implemented for Dense64, the only alphabet, with our glyph defaults (see CGG tiles above), PNG round-trip tested |
 | JNI session bridge (`core/src/jni/`) | Implemented for encoder and decoder sessions, version and diagnostics; built for arm64 and packaged. Sessions with any code stack other than LT fountain with no inner code are refused. NB-LDPC, RaptorQ and policy calls throw `UnsupportedOperationException` |
-| ML plane (M01–M13) | Model wrappers only; no native inference, models not shipped |
-| Android app build | Debug APK builds with `libprotonp_core.so` (arm64); unit tests pass, including JNI round trips on the host; not yet run on a device |
+| ML plane (M01–M13) | M5 (cell classifier) runs first on every photo in the native reader, and the deterministic reader runs only when M5 does not read the photo. Every result is checked by SHA-256. M1 scores each frame for telemetry. The other models are not in the live path. Measured: M5 read all 4,064 cells of a clean four-ink tile correctly, and the classifier-first read matched the deterministic reader on every simulated photo condition (19 conditions, two photos each). On a 12-thread PC a frontal photo took 229 ms classifier-first and 253 ms deterministic. Not yet measured on a device. M5 is the channel-retrained model; its held-out capture accuracy is 87.6% per cell (`m05_channel_report.json`) |
+| Android app build | Debug APK builds with `libphotonp_core.so` (arm64); unit tests pass, including JNI round trips on the host; not yet run on a device |
 
 ### Android app
 
@@ -201,7 +201,7 @@ cd android/app
 
 ### Native core for Android
 
-The app loads `libprotonp_core.so` for the JNI codec bridge. Build it for arm64
+The app loads `libphotonp_core.so` for the JNI codec bridge. Build it for arm64
 and copy it into `jniLibs/`:
 
 ```bash

@@ -24,7 +24,7 @@ TARGETS=(
   "aarch64-linux-android:arm64-v8a"
 )
 
-echo "Building PROTONP native core (profile: ${PROFILE})…"
+echo "Building PHOTONP native core (profile: ${PROFILE})…"
 pushd "${CORE_DIR}" >/dev/null
 for entry in "${TARGETS[@]}"; do
   rust_target="${entry%%:*}"
@@ -34,12 +34,12 @@ for entry in "${TARGETS[@]}"; do
 done
 popd >/dev/null
 
-echo "Copying libprotonp_core.so into jniLibs…"
+echo "Copying libphotonp_core.so into jniLibs…"
 for entry in "${TARGETS[@]}"; do
   rust_target="${entry%%:*}"
   abi="${entry##*:}"
-  src="${CORE_DIR}/target/${rust_target}/${PROFILE}/libprotonp_core.so"
-  dst="${JNI_LIBS_DIR}/${abi}/libprotonp_core.so"
+  src="${CORE_DIR}/target/${rust_target}/${PROFILE}/libphotonp_core.so"
+  dst="${JNI_LIBS_DIR}/${abi}/libphotonp_core.so"
   if [[ ! -f "${src}" ]]; then
     echo "ERROR: missing ${src}" >&2
     exit 1

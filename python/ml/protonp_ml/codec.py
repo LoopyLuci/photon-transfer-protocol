@@ -79,8 +79,8 @@ def decode_tile(png: bytes) -> bytes | None:
 def glyph_sheet(cell_px: int = GLYPH_CELL_PX) -> Image.Image:
     """Renders the CGG glyph sheet with the real outlines and palette.
 
-    Layout: one row per shape (16 rows), one column per palette colour (8 columns).
-    Cell (shape s, colour c) has its top-left pixel at (GAP + c*pitch, GAP + s*pitch)
+    Layout: one row per shape (16 rows), one column per palette ink (4 columns).
+    Cell (shape s, ink c) has its top-left pixel at (GAP + c*pitch, GAP + s*pitch)
     where pitch = cell_px + GAP. The symbol value is (c << 4) | s.
     """
     with tempfile.TemporaryDirectory() as tmp:
@@ -94,7 +94,7 @@ def glyph_sheet(cell_px: int = GLYPH_CELL_PX) -> Image.Image:
 def glyph_cell(sheet: Image.Image, symbol: int, cell_px: int = GLYPH_CELL_PX) -> Image.Image:
     """Crops the ground-truth rendering of one symbol out of a glyph sheet."""
     shape = symbol & 0x0F
-    colour = (symbol & 0x7F) >> 4
+    colour = (symbol >> 4) & 0x03  # Dense64: four pure inks
     pitch = cell_px + GLYPH_GAP
     x0 = GLYPH_GAP + colour * pitch
     y0 = GLYPH_GAP + shape * pitch

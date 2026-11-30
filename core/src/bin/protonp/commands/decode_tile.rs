@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cgg;
-use protonp_core::cli::DecodeTileArgs;
+use photonp_core::cgg;
+use photonp_core::cli::DecodeTileArgs;
 
 /// Reads a PNG holding a CGG tile and writes the verified payload to a file.
 pub fn run(args: DecodeTileArgs) -> Result<()> {

@@ -10,7 +10,7 @@
 
     <application>
         <activity
-            android:name="com.protonp.ot.HiltTestActivity"
+            android:name="com.photonp.ot.HiltTestActivity"
             android:exported="false"
             tools:ignore="MissingClass" />
     </application>

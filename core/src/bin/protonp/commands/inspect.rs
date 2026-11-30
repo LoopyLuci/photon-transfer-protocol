@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cli::InspectArgs;
-use protonp_core::codec::packet::{parse_packet, FLAG_COMPRESSED, FLAG_ENCRYPTED};
+use photonp_core::cli::InspectArgs;
+use photonp_core::codec::packet::{parse_packet, FLAG_COMPRESSED, FLAG_ENCRYPTED};
 
 /// Prints the header of a packet file.
 pub fn run(args: InspectArgs) -> Result<()> {

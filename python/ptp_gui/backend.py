@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
-ALPHABETS: tuple[str, ...] = ("dense64", "dense-plus128", "readable52")
+ALPHABETS: tuple[str, ...] = ("dense64",)
 DEFAULT_SYMBOL_BYTES = 7500
 DEFAULT_OVERHEAD = 1.3
 DEFAULT_FACES = 4

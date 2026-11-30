@@ -3,7 +3,7 @@
 //! These run with plain `cargo test`, without JNI or the CLI. They exercise
 //! the public encoder and decoder end to end.
 
-use protonp_core::codec::{AlphabetMode, Decoder, Encoder, EncryptionKey, SessionConfig};
+use photonp_core::codec::{AlphabetMode, Decoder, Encoder, EncryptionKey, SessionConfig};
 
 fn config(symbol_bytes: usize, overhead: f32) -> SessionConfig {
     SessionConfig {

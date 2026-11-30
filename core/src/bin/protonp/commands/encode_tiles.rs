@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cli::EncodeTilesArgs;
-use protonp_core::tiles;
+use photonp_core::cli::EncodeTilesArgs;
+use photonp_core::tiles;
 
 use super::session_config;
 

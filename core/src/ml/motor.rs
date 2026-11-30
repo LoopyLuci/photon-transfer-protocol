@@ -108,6 +108,9 @@ mod tests {
         bytes.extend_from_slice(&1f32.to_le_bytes());
         bytes.extend_from_slice(&1f32.to_le_bytes());
         bytes.extend_from_slice(&0f32.to_le_bytes());
-        assert!(matches!(MotorPolicy::new(&bytes), Err(PzmError::BadShape(_))));
+        assert!(matches!(
+            MotorPolicy::new(&bytes),
+            Err(PzmError::BadShape(_))
+        ));
     }
 }

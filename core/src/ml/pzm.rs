@@ -177,7 +177,9 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 fn dim(value: u32) -> Result<usize, PzmError> {
     let value = value as usize;
     if value == 0 || value > MAX_DIM {
-        return Err(PzmError::BadShape(format!("dimension {value} is out of range")));
+        return Err(PzmError::BadShape(format!(
+            "dimension {value} is out of range"
+        )));
     }
     Ok(value)
 }
@@ -193,7 +195,11 @@ fn take<'a>(bytes: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8],
 }
 
 fn read_f32s(bytes: &[u8], offset: &mut usize, count: usize) -> Result<Vec<f32>, PzmError> {
-    let raw = take(bytes, offset, count.checked_mul(4).ok_or(PzmError::Truncated)?)?;
+    let raw = take(
+        bytes,
+        offset,
+        count.checked_mul(4).ok_or(PzmError::Truncated)?,
+    )?;
     Ok(raw
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
@@ -202,10 +208,12 @@ fn read_f32s(bytes: &[u8], offset: &mut usize, count: usize) -> Result<Vec<f32>,
 
 #[cfg(test)]
 mod tests {
+    /// One PZM1 layer: (in, out, activation, weights, bias).
+    type TestLayer = (u32, u32, u32, Vec<f32>, Vec<f32>);
     use super::*;
 
     /// Builds a PZM1 file in memory from (in, out, activation, weights, bias) layers.
-    fn build(input_dim: u32, layers: &[(u32, u32, u32, Vec<f32>, Vec<f32>)]) -> Vec<u8> {
+    fn build(input_dim: u32, layers: &[TestLayer]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -259,7 +267,10 @@ mod tests {
     #[test]
     fn rejects_truncated_and_trailing_data() {
         let bytes = build(1, &[(1, 1, 0, vec![1.0], vec![0.0])]);
-        assert_eq!(Mlp::parse(&bytes[..bytes.len() - 1]), Err(PzmError::Truncated));
+        assert_eq!(
+            Mlp::parse(&bytes[..bytes.len() - 1]),
+            Err(PzmError::Truncated)
+        );
 
         let mut extra = bytes.clone();
         extra.push(0);
@@ -268,12 +279,7 @@ mod tests {
 
     #[test]
     fn rejects_mismatched_layer_chain_and_bad_activation() {
-        let bytes = build(
-            2,
-            &[
-                (3, 1, 0, vec![1.0, 1.0, 1.0], vec![0.0]),
-            ],
-        );
+        let bytes = build(2, &[(3, 1, 0, vec![1.0, 1.0, 1.0], vec![0.0])]);
         assert!(matches!(Mlp::parse(&bytes), Err(PzmError::BadShape(_))));
 
         let bytes = build(1, &[(1, 1, 7, vec![1.0], vec![0.0])]);
@@ -286,7 +292,10 @@ mod tests {
         let mlp = Mlp::parse(&bytes).expect("valid");
         assert_eq!(
             mlp.forward(&[1.0]),
-            Err(PzmError::InputLength { expected: 2, got: 1 })
+            Err(PzmError::InputLength {
+                expected: 2,
+                got: 1
+            })
         );
     }
 }

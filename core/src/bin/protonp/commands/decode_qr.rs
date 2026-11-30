@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cli::DecodeQrArgs;
-use protonp_core::qr;
+use photonp_core::cli::DecodeQrArgs;
+use photonp_core::qr;
 
 /// Reads a PNG holding a QR code and writes the verified payload to a file.
 pub fn run(args: DecodeQrArgs) -> Result<()> {

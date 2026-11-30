@@ -2,8 +2,8 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use protonp_core::cli::DecodeTilesArgs;
-use protonp_core::tiles;
+use photonp_core::cli::DecodeTilesArgs;
+use photonp_core::tiles;
 
 use super::load_key;
 

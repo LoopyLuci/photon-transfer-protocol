@@ -84,6 +84,8 @@ pub fn decode_tiles(pngs: &[Vec<u8>], key: Option<EncryptionKey>) -> Result<Tile
 
 #[cfg(test)]
 mod tests {
+    /// The alphabets the test tiles are written in. Only Dense64 remains.
+    const MODES: [AlphabetMode; 1] = [AlphabetMode::Dense64];
     use super::*;
 
     /// Incompressible bytes, so the fountain needs one packet per 7 KB or so.
@@ -110,16 +112,16 @@ mod tests {
     }
 
     #[test]
-    fn packets_fill_a_tile_in_both_modes() {
-        for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+    fn packets_fill_a_tile() {
+        for mode in MODES {
             let capacity = cgg::payload_capacity(mode, Geometry::DEFAULT).unwrap();
             assert_eq!(symbol_bytes(mode).unwrap() + HEADER_LEN, capacity);
         }
     }
 
     #[test]
-    fn tiles_round_trip_in_both_modes() {
-        for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+    fn tiles_round_trip() {
+        for mode in MODES {
             let data = sample(20_000);
             let tiles = encode_tiles(&data, config(mode, 2.0, None)).unwrap();
             let decoded = decode_tiles(&tiles, None).unwrap();

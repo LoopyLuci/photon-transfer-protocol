@@ -6,8 +6,8 @@
 .DESCRIPTION
     Profiles (details in tools/ci/README.md):
       fast    preflight, Rust fmt and tests, host build, native libraries (cached),
-              Android legacy-flavor unit tests
-      full    fast, but with Rust clippy and CLI tests, both Android flavors (lint, unit
+              Android unit tests for the api24 flavor
+      full    fast, but with Rust clippy and CLI tests, every Android flavor (lint, unit
               tests, assemble and APK checks), Python tests, and the device stage
       device  install and launch the matching debug APK on the connected device
 

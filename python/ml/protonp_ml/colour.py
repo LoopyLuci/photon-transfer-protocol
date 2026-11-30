@@ -104,13 +104,18 @@ def codec_palette_srgb() -> np.ndarray:
     to PALETTE that is not mirrored here fails the check in this function.
     """
     from protonp_ml.codec import REPO_ROOT
+    from protonp_ml.glyphs import DENSE_COLOURS
 
     source = (REPO_ROOT / "core" / "src" / "cgg.rs").read_text(encoding="utf-8")
-    block = re.search(r"pub const PALETTE: \[\[u8; 3\]; 8\] = \[(.*?)\];", source, re.S)
+    block = re.search(r"pub const PALETTE: \[\[u8; 3\]; (\d+)\] = \[(.*?)\];", source, re.S)
     if block is None:
         raise RuntimeError("PALETTE not found in core/src/cgg.rs")
-    triples = re.findall(r"\[(\d+),\s*(\d+),\s*(\d+)\]", block.group(1))
+    declared = int(block.group(1))
+    triples = re.findall(r"\[(\d+),\s*(\d+),\s*(\d+)\]", block.group(2))
     palette = np.array([[int(r), int(g), int(b)] for r, g, b in triples], dtype=np.float64)
-    if palette.shape != (8, 3):
-        raise RuntimeError(f"expected 8 palette entries, found {palette.shape[0]}")
+    if declared != DENSE_COLOURS or palette.shape != (DENSE_COLOURS, 3):
+        raise RuntimeError(
+            f"expected {DENSE_COLOURS} palette inks, cgg.rs declares {declared} "
+            f"with {palette.shape[0]} entries"
+        )
     return palette / 255.0
