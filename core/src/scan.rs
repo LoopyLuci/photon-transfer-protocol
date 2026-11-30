@@ -27,6 +27,9 @@ pub fn decode_photo(photo: &RgbImage) -> Result<Vec<u8>, String> {
 
 /// As `decode_photo`, for a tile of the given `geometry`.
 pub fn decode_photo_with(photo: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, String> {
+    // Levels are set on the whole photo first, so the fiducial threshold, which
+    // follows the photo's brightness, works on the same scale as the cells.
+    let photo = &levelled(photo);
     let found = find_fiducials(photo)?;
     let ideal = cgg::fiducial_centres(geometry);
     let size = geometry.cols as u32 * geometry.cell_px;
@@ -67,14 +70,13 @@ pub fn decode_photo_with(photo: &RgbImage, geometry: Geometry) -> Result<Vec<u8>
 /// For calibration tools: the photo resampled to the ideal tile for one
 /// orientation, with levels normalised. `None` when no tile is registered.
 pub fn resampled_tile(photo: &RgbImage, geometry: Geometry, turn: usize) -> Option<RgbImage> {
+    let photo = &levelled(photo);
     let found = find_fiducials(photo).ok()?;
     let ideal = cgg::fiducial_centres(geometry);
     let size = geometry.cols as u32 * geometry.cell_px;
     let rotated: [(f64, f64); 4] = std::array::from_fn(|i| found[(i + turn) % 4]);
     let h = solve_homography(ideal, rotated)?;
-    let mut tile = resample(photo, &h, size, size);
-    normalise_levels(&mut tile);
-    Some(tile)
+    Some(resample(photo, &h, size, size))
 }
 
 /// Reads the tile with `turn` quarter-turns of the fiducials. Both arrays run
@@ -90,8 +92,7 @@ fn decode_turn(
 ) -> Option<Result<Vec<u8>, String>> {
     let rotated: [(f64, f64); 4] = std::array::from_fn(|i| found[(i + turn) % 4]);
     let h = solve_homography(ideal, rotated)?;
-    let mut tile = resample(photo, &h, size, size);
-    normalise_levels(&mut tile);
+    let tile = resample(photo, &h, size, size);
     Some(cgg::decode_tile(&tile, geometry))
 }
 
@@ -340,27 +341,58 @@ fn resample(source: &RgbImage, h: &[f64; 8], width: u32, height: u32) -> RgbImag
     out
 }
 
-/// Scales `tile` so its paper white is 255. The camera's exposure of a screen
-/// changes from one photo to the next, and the cell reader's ink threshold
-/// assumes white is white.
+/// A copy of `photo` with its levels stretched by `normalise_levels`.
+fn levelled(photo: &RgbImage) -> RgbImage {
+    let mut out = photo.clone();
+    normalise_levels(&mut out);
+    out
+}
+
+/// Stretches each colour channel of `tile` so that its darkest 1% of pixels
+/// map to 0 and its brightest 1% to 255. A photo of a screen can be washed out,
+/// with paper white well short of 255 and ink well short of black. The cell
+/// reader's ink threshold assumes the full range, so a low-contrast tile reads
+/// as blank. Stretching the black point as well as the white fixes that case,
+/// and a tile that already spans the range is left as it is.
 fn normalise_levels(tile: &mut RgbImage) {
-    // Paper white is the 95th percentile of brightness: most of a tile is
-    // background, and a few glyph pixels should not set the level.
-    let mut brightness: Vec<u8> = tile
-        .pixels()
-        .map(|p| p.0.iter().copied().max().unwrap_or(0))
-        .collect();
-    let index = brightness.len() * 95 / 100;
-    let (_, &mut white, _) = brightness.select_nth_unstable(index);
-    if white == 0 || white == u8::MAX {
-        return;
-    }
-    let gain = 255.0 / f64::from(white);
-    for pixel in tile.pixels_mut() {
-        for channel in pixel.0.iter_mut() {
-            *channel = (f64::from(*channel) * gain).min(255.0).round() as u8;
+    let cut = u64::from(tile.width()) * u64::from(tile.height()) / 100;
+    let mut histograms = [[0u64; 256]; 3];
+    for pixel in tile.pixels() {
+        for (channel, &value) in pixel.0.iter().enumerate() {
+            histograms[channel][usize::from(value)] += 1;
         }
     }
+    let luts: [[u8; 256]; 3] = std::array::from_fn(|channel| {
+        let (low, high) = percentile_span(&histograms[channel], cut);
+        if high <= low {
+            return std::array::from_fn(|v| v as u8);
+        }
+        let gain = 255.0 / (high - low) as f64;
+        std::array::from_fn(|v| ((v as f64 - low as f64) * gain).clamp(0.0, 255.0).round() as u8)
+    });
+    for pixel in tile.pixels_mut() {
+        for (channel, value) in pixel.0.iter_mut().enumerate() {
+            *value = luts[channel][usize::from(*value)];
+        }
+    }
+}
+
+/// The darkest and brightest levels of `histogram` once `cut` pixels have been
+/// discarded from each end.
+fn percentile_span(histogram: &[u64; 256], cut: u64) -> (usize, usize) {
+    let mut low = 0;
+    let mut seen = 0;
+    while low < 255 && seen + histogram[low] <= cut {
+        seen += histogram[low];
+        low += 1;
+    }
+    let mut high = 255;
+    let mut seen = 0;
+    while high > low && seen + histogram[high] <= cut {
+        seen += histogram[high];
+        high -= 1;
+    }
+    (low, high)
 }
 
 /// Samples `image` at a fractional position, clamping at the edges.
