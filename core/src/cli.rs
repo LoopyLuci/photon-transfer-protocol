@@ -35,6 +35,8 @@ pub enum Command {
     EncodeTile(EncodeTileArgs),
     /// Read a CGG tile PNG back into the file it carries.
     DecodeTile(DecodeTileArgs),
+    /// Read a photograph of a CGG tile, as the app's camera sees it, and report what it carries.
+    DecodePhoto(DecodePhotoArgs),
     /// Render the CGG glyph set, one row per shape, as a PNG for review.
     GlyphSheet(GlyphSheetArgs),
     /// Encode a file into a directory of tile PNGs, one fountain packet per tile.
@@ -166,6 +168,27 @@ pub struct DecodeTileArgs {
     /// File to write the recovered data to.
     #[arg(long)]
     pub output: PathBuf,
+}
+
+/// Arguments for `decode-photo`.
+#[derive(Args, Debug)]
+pub struct DecodePhotoArgs {
+    /// PNG file holding a photograph of one tile.
+    #[arg(long)]
+    pub input: PathBuf,
+    /// Directory holding `m05_classifier_f32.bin`. Without it only the
+    /// deterministic reader runs, which is the same as the app's fallback.
+    #[arg(long)]
+    pub models: Option<PathBuf>,
+    /// Print the light measurement and each stage's fiducials and result.
+    #[arg(long)]
+    pub explain: bool,
+    /// PNG file to write the photo resampled to the ideal tile, to see what the reader sees.
+    #[arg(long)]
+    pub resampled: Option<PathBuf>,
+    /// File to write the recovered data to.
+    #[arg(long)]
+    pub output: Option<PathBuf>,
 }
 
 /// Arguments for `glyph-sheet`.

@@ -9,6 +9,7 @@ use photonp_core::codec::{AlphabetMode, Encoder, SessionConfig};
 use serde::Serialize;
 
 pub mod decode;
+pub mod decode_photo;
 pub mod decode_qr;
 pub mod decode_tile;
 pub mod decode_tiles;

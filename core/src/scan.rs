@@ -22,18 +22,17 @@ const SEARCH_BUDGET: Duration = Duration::from_millis(3000);
 /// the budget.
 const CLASSIFIER_BUDGET: Duration = Duration::from_millis(2000);
 
-/// Smallest fiducial area in photo pixels. Anything smaller is noise.
-const MIN_AREA: usize = 9;
+/// Smallest side, in photo pixels, of a solid dark square that is considered at all.
+const MIN_SQUARE_SIDE: usize = 8;
 
-/// Fraction of a fiducial's bounding box that must be dark.
-const MIN_FILL: f64 = 0.85;
+/// Share, in tenths, of the pixels around a fiducial that must be light.
+const RING_LIGHT_TENTHS: usize = 6;
 
-/// The same fraction, for a fiducial the photo's edge cuts off. Its outline is
-/// only partly seen, so the bar is lower.
-const CUT_MIN_FILL: f64 = 0.7;
+/// Least dark depth, in pixels, that counts as a fiducial's run along a photo edge.
+const RUN_MIN_DEPTH: usize = 3;
 
-/// Accepted width-to-height range for a fiducial, allowing for perspective.
-const ASPECT_RANGE: std::ops::RangeInclusive<f64> = 0.7..=1.43;
+/// How far a run's width may differ from the nominal side, as a fraction of it.
+const RUN_SIDE_TOLERANCE: f64 = 0.3;
 
 /// Reads the tile in `photo`. The tile may be rotated by a multiple of 90
 /// degrees and may be seen at an angle. It must not be mirrored, which a
@@ -159,6 +158,71 @@ pub fn resampled_tile(photo: &RgbImage, geometry: Geometry, turn: usize) -> Opti
     Some(resample(photo, &h, size, size))
 }
 
+/// For diagnosis: the photo's light measurement, then for each stage the fiducials
+/// it finds and the result of the deterministic reader. Stages run in the order
+/// `decode_photo` uses for this photo.
+pub fn explain(photo: &RgbImage, geometry: Geometry) -> String {
+    let light = assess_light(photo);
+    let mut out = format!(
+        "light: white {} clipped {:.3} edge {:.2} (dim {}, glare {}, blurred {})\n",
+        light.white, light.clipped, light.edge, light.dim, light.glare, light.blurred
+    );
+    out.push_str(&square_listing(&set_levels(photo, Levels::Stretch), 0.5, true));
+    for (index, stage) in ordered_stages(light).iter().enumerate() {
+        let levelled = set_levels(photo, stage.levels);
+        let fiducials = match find_fiducials(&levelled, stage.dark_scale, stage.erode) {
+            Ok(found) => format!(
+                "fiducials at {:?}",
+                found.map(|(x, y)| (x.round() as i64, y.round() as i64))
+            ),
+            Err(error) => error,
+        };
+        let result = match decode_stage(photo, geometry, *stage, None) {
+            Ok(data) => format!("read {} bytes", data.len()),
+            Err(error) => error,
+        };
+        out.push_str(&format!("stage {index} {stage:?}: {fiducials}; {result}\n"));
+    }
+    out
+}
+
+/// For diagnosis: the solid squares at `dark_scale`, largest first, with their
+/// fiducial centres and whether the photo's edge cuts them off.
+fn square_listing(photo: &RgbImage, dark_scale: f64, erode_pass: bool) -> String {
+    let (width, height) = (photo.width() as usize, photo.height() as usize);
+    let value: Vec<u8> = photo
+        .pixels()
+        .map(|pixel| pixel.0.into_iter().max().unwrap_or(0))
+        .collect();
+    let threshold = dark_threshold(&value, dark_scale);
+    let dark: Vec<bool> = value.iter().map(|&v| v <= threshold).collect();
+    let dark = if erode_pass {
+        erode(&dark, width, height)
+    } else {
+        dark
+    };
+    let mut squares = solid_squares(&dark, width, height);
+    squares.sort_by_key(|square| std::cmp::Reverse(square.side));
+    let nominal = nominal_side(&fiducial_candidates(&squares), width, height);
+    let mut out = format!(
+        "dark threshold {threshold}, {} solid squares, nominal side {nominal}\n",
+        squares.len()
+    );
+    for square in squares.iter().take(12) {
+        let (cx, cy) = fiducial_centre(*square, width, height, nominal);
+        let cut = if square.touches_edge(width, height) {
+            " cut by the edge"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "  square side {} at ({cx:.0},{cy:.0}){cut}\n",
+            square.side
+        ));
+    }
+    out
+}
+
 /// Reads the tile with `turn` quarter-turns of the fiducials. Both arrays run
 /// clockwise from the top left, so shifting `found` tries one of the four
 /// orientations. `None` means no homography exists for that orientation.
@@ -186,70 +250,29 @@ fn decode_turn(
     })
 }
 
-/// A connected run of dark pixels, with the sums needed for its centre.
-struct Blob {
-    area: usize,
-    min_x: usize,
-    min_y: usize,
-    max_x: usize,
-    max_y: usize,
-    sum_x: f64,
-    sum_y: f64,
+/// A solid dark square in the photo: its top-left pixel and its side.
+#[derive(Clone, Copy, Debug)]
+struct Square {
+    x0: usize,
+    y0: usize,
+    side: usize,
 }
 
-impl Blob {
+impl Square {
     /// Centre in continuous photo coordinates, where pixel `i` spans [i, i + 1).
-    fn centre(&self) -> (f64, f64) {
+    fn centre(self) -> (f64, f64) {
         (
-            self.sum_x / self.area as f64 + 0.5,
-            self.sum_y / self.area as f64 + 0.5,
+            self.x0 as f64 + self.side as f64 / 2.0,
+            self.y0 as f64 + self.side as f64 / 2.0,
         )
     }
 
-    /// The centre of a fiducial that the photo's edge cuts off, from the part
-    /// that is visible. The uncut side of the blob is the fiducial's full size, so
-    /// the true centre lies that far in from the visible edge. `None` when the blob
-    /// is not a solid square cut along one side.
-    fn cut_fiducial_centre(&self, width: usize, height: usize) -> Option<(f64, f64)> {
-        let cut_top = self.min_y == 0;
-        let cut_bottom = self.max_y + 1 == height;
-        let cut_left = self.min_x == 0;
-        let cut_right = self.max_x + 1 == width;
-        let full_width = self.max_x - self.min_x + 1;
-        let full_height = self.max_y - self.min_y + 1;
-        let fill = self.area as f64 / (full_width * full_height) as f64;
-        if self.area < MIN_AREA || fill < CUT_MIN_FILL {
-            return None;
-        }
-        let centre_x = (self.min_x + self.max_x + 1) as f64 / 2.0;
-        let centre_y = (self.min_y + self.max_y + 1) as f64 / 2.0;
-        if (cut_top ^ cut_bottom) && !(cut_left || cut_right) {
-            let size = full_width as f64;
-            let y = if cut_top {
-                (self.max_y + 1) as f64 - size / 2.0
-            } else {
-                self.min_y as f64 + size / 2.0
-            };
-            Some((centre_x, y))
-        } else if (cut_left ^ cut_right) && !(cut_top || cut_bottom) {
-            let size = full_height as f64;
-            let x = if cut_left {
-                (self.max_x + 1) as f64 - size / 2.0
-            } else {
-                self.min_x as f64 + size / 2.0
-            };
-            Some((x, centre_y))
-        } else {
-            None
-        }
-    }
-
-    fn is_fiducial_like(&self) -> bool {
-        let width = self.max_x - self.min_x + 1;
-        let height = self.max_y - self.min_y + 1;
-        let aspect = width as f64 / height as f64;
-        let fill = self.area as f64 / (width * height) as f64;
-        self.area >= MIN_AREA && ASPECT_RANGE.contains(&aspect) && fill >= MIN_FILL
+    /// True when the square reaches one of the photo's edges.
+    fn touches_edge(self, width: usize, height: usize) -> bool {
+        self.x0 == 0
+            || self.y0 == 0
+            || self.x0 + self.side == width
+            || self.y0 + self.side == height
     }
 }
 
@@ -270,35 +293,30 @@ fn find_fiducials(
         .collect();
     let threshold = dark_threshold(&value, dark_scale);
     let dark: Vec<bool> = value.iter().map(|&v| v <= threshold).collect();
-    let mut dark = if erode_pass {
+    let dark = if erode_pass {
         erode(&dark, width, height)
     } else {
         dark
     };
 
-    let blobs = dark_blobs(&mut dark, width, height);
-    let candidates: Vec<&Blob> = blobs
-        .iter()
-        .filter(|blob| blob.is_fiducial_like())
-        .collect();
     // The four fiducials are the largest solid squares. Dark glyphs and specks
-    // outside the tile are much smaller, so only candidates near the largest
-    // size are kept. Perspective shrinks the far fiducials by the square of
-    // their distance, so the bound is a quarter rather than a half.
-    let largest = candidates.iter().map(|blob| blob.area).max().unwrap_or(0);
-    let mut centres: Vec<(f64, f64)> = candidates
+    // outside the tile are much smaller, so only squares of at least half the
+    // largest size are kept. Perspective shrinks the far fiducials by the square
+    // of their distance, so the bound is a half rather than the full size.
+    let squares = solid_squares(&dark, width, height);
+    let candidates = fiducial_candidates(&squares);
+    // The nominal side comes from the candidates only. A glyph's square is far
+    // smaller than a fiducial, and using it places every edge-cut fiducial centre
+    // half a glyph in from its edge.
+    let nominal = nominal_side(&candidates, width, height);
+    let centres: Vec<(f64, f64)> = candidates
         .iter()
-        .filter(|blob| blob.area * 4 >= largest)
-        .map(|blob| blob.centre())
+        .map(|square| {
+            edge_centre(&value, width, height, *square)
+                .or_else(|| edge_run_centre(&dark, width, height, *square, nominal))
+                .unwrap_or_else(|| fiducial_centre(*square, width, height, nominal))
+        })
         .collect();
-    // A fiducial cut off by the photo's edge is not a fiducial-like blob, so it
-    // is found from its visible part instead.
-    centres.extend(
-        blobs
-            .iter()
-            .filter(|blob| !blob.is_fiducial_like() && blob.area * 4 >= largest)
-            .filter_map(|blob| blob.cut_fiducial_centre(width, height)),
-    );
     if centres.len() < 4 {
         return Err(format!(
             "found {} fiducial candidates, need 4",
@@ -358,58 +376,322 @@ fn erode(dark: &[bool], width: usize, height: usize) -> Vec<bool> {
     out
 }
 
-/// Splits `dark` into 4-connected runs of set pixels. Each run is cleared as
-/// it is visited, so `dark` is left empty.
-fn dark_blobs(dark: &mut [bool], width: usize, height: usize) -> Vec<Blob> {
-    let mut blobs = Vec::new();
-    let mut stack = Vec::new();
-    for start in 0..dark.len() {
-        if !dark[start] {
+/// The fiducial's centre from its four edges, to sub-pixel accuracy. Each edge is
+/// where the photo crosses the midpoint between the square's dark interior and the
+/// light around it. That midpoint comes from the photo itself, so the edges do not
+/// move with blur or with the dark threshold, which the square's own size does.
+/// `None` when the square touches the photo's edge, or an edge is not found.
+fn edge_centre(value: &[u8], width: usize, height: usize, square: Square) -> Option<(f64, f64)> {
+    if square.touches_edge(width, height) {
+        return None;
+    }
+    let side = square.side;
+    let at = |x: usize, y: usize| f64::from(value[y * width + x]);
+    let (x0, y0) = (square.x0, square.y0);
+    let (mid_x, mid_y) = (x0 + side / 2, y0 + side / 2);
+
+    let mut dark_sum = 0.0;
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            dark_sum += at(x, y);
+        }
+    }
+    let dark = dark_sum / (side * side) as f64;
+
+    // Light level: pixels just outside each side, on the square's midlines.
+    let outside = [
+        (x0.checked_sub(2), Some(mid_y)),
+        (Some(x0 + side + 1), Some(mid_y)),
+        (Some(mid_x), y0.checked_sub(2)),
+        (Some(mid_x), Some(y0 + side + 1)),
+    ];
+    let (mut light_sum, mut light_count) = (0.0, 0usize);
+    for (x, y) in outside {
+        if let (Some(x), Some(y)) = (x, y) {
+            if x < width && y < height {
+                light_sum += at(x, y);
+                light_count += 1;
+            }
+        }
+    }
+    if light_count == 0 {
+        return None;
+    }
+    let mid = (dark + light_sum / light_count as f64) / 2.0;
+
+    let reach = side / 2;
+    let row: Vec<(usize, f64)> = (x0.saturating_sub(reach)..(x0 + side + reach).min(width))
+        .map(|x| (x, at(x, mid_y)))
+        .collect();
+    let column: Vec<(usize, f64)> = (y0.saturating_sub(reach)..(y0 + side + reach).min(height))
+        .map(|y| (y, at(mid_x, y)))
+        .collect();
+    let left = crossing(&row, mid, true, None)?;
+    let right = crossing(&row, mid, false, Some(left))?;
+    let top = crossing(&column, mid, true, None)?;
+    let bottom = crossing(&column, mid, false, Some(top))?;
+
+    // A fiducial is a square, so each measured edge pair must span about one side.
+    let side = side as f64;
+    let spans_side = |span: f64| (0.6 * side..=1.5 * side).contains(&span);
+    if !spans_side(right - left) || !spans_side(bottom - top) {
+        return None;
+    }
+    Some(((left + right) / 2.0, (top + bottom) / 2.0))
+}
+
+/// The first position where `samples` cross `mid`, falling (light to dark) when
+/// `falling`, otherwise rising. Only crossings after `after` count, when given. The
+/// position is in continuous coordinates, interpolated between the pixel centres.
+fn crossing(samples: &[(usize, f64)], mid: f64, falling: bool, after: Option<f64>) -> Option<f64> {
+    for pair in samples.windows(2) {
+        let ((x, v0), (_, v1)) = (pair[0], pair[1]);
+        let hit = if falling {
+            v0 > mid && v1 <= mid
+        } else {
+            v0 <= mid && v1 > mid
+        };
+        if !hit {
             continue;
         }
-        dark[start] = false;
-        stack.push(start);
-        let mut blob = Blob {
-            area: 0,
-            min_x: usize::MAX,
-            min_y: usize::MAX,
-            max_x: 0,
-            max_y: 0,
-            sum_x: 0.0,
-            sum_y: 0.0,
-        };
-        while let Some(index) = stack.pop() {
-            let (x, y) = (index % width, index / width);
-            blob.area += 1;
-            blob.sum_x += x as f64;
-            blob.sum_y += y as f64;
-            blob.min_x = blob.min_x.min(x);
-            blob.min_y = blob.min_y.min(y);
-            blob.max_x = blob.max_x.max(x);
-            blob.max_y = blob.max_y.max(y);
+        let fraction = ((v0 - mid) / (v0 - v1)).clamp(0.0, 1.0);
+        let position = x as f64 + 0.5 + fraction;
+        if after.map_or(true, |a| position > a) {
+            return Some(position);
+        }
+    }
+    None
+}
 
-            let mut visit = |next: usize| {
-                if dark[next] {
-                    dark[next] = false;
-                    stack.push(next);
-                }
-            };
-            if x > 0 {
-                visit(index - 1);
-            }
-            if x + 1 < width {
-                visit(index + 1);
-            }
-            if y > 0 {
-                visit(index - width);
-            }
-            if y + 1 < height {
-                visit(index + width);
+/// Finds the solid dark squares in `dark` that sit on a light ring, largest first.
+/// A dark glyph or a dark bezel touching a fiducial does not hide it, because the
+/// fiducial is still a full square of dark pixels. Connected-blob analysis, which
+/// this replaces, lost every fiducial that touched anything else.
+fn solid_squares(dark: &[bool], width: usize, height: usize) -> Vec<Square> {
+    // side[i] is the side of the largest all-dark square whose bottom-right pixel is i.
+    let mut side = vec![0u16; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            if dark[i] {
+                let up = if y > 0 { side[i - width] } else { 0 };
+                let left = if x > 0 { side[i - 1] } else { 0 };
+                let corner = if x > 0 && y > 0 { side[i - width - 1] } else { 0 };
+                side[i] = 1 + up.min(left).min(corner);
             }
         }
-        blobs.push(blob);
     }
-    blobs
+
+    // A square's bottom-right pixel is a peak when no square to its right or below
+    // is larger, so a solid square has one peak.
+    let mut peaks: Vec<(usize, usize, usize)> = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let s = usize::from(side[y * width + x]);
+            if s < MIN_SQUARE_SIDE {
+                continue;
+            }
+            let right = if x + 1 < width {
+                usize::from(side[y * width + x + 1])
+            } else {
+                0
+            };
+            let below = if y + 1 < height {
+                usize::from(side[(y + 1) * width + x])
+            } else {
+                0
+            };
+            if s >= right && s >= below {
+                peaks.push((s, x, y));
+            }
+        }
+    }
+    peaks.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut found: Vec<Square> = Vec::new();
+    for (s, x, y) in peaks {
+        let square = Square {
+            x0: x + 1 - s,
+            y0: y + 1 - s,
+            side: s,
+        };
+        let (cx, cy) = square.centre();
+        // A square inside a larger one already found is the same fiducial.
+        let inside_found = found.iter().any(|other| {
+            let (ox, oy) = other.centre();
+            let half = other.side.max(s) as f64 / 2.0;
+            (ox - cx).abs() < half && (oy - cy).abs() < half
+        });
+        if !inside_found && ring_is_light(dark, width, height, square) {
+            found.push(square);
+        }
+    }
+    found
+}
+
+/// True when most of the pixels around `square`, within a quarter of its side,
+/// are light. A square inside a dark area, such as the monitor's bezel, fails this.
+/// Ring pixels outside the photo are not counted, so a fiducial the edge cuts
+/// off is still tested on its visible ring.
+fn ring_is_light(dark: &[bool], width: usize, height: usize, square: Square) -> bool {
+    let t = (square.side / 4).max(2);
+    let x_lo = square.x0.saturating_sub(t);
+    let y_lo = square.y0.saturating_sub(t);
+    let x_hi = (square.x0 + square.side + t).min(width);
+    let y_hi = (square.y0 + square.side + t).min(height);
+    let (mut total, mut light) = (0usize, 0usize);
+    for y in y_lo..y_hi {
+        for x in x_lo..x_hi {
+            let inside = x >= square.x0
+                && x < square.x0 + square.side
+                && y >= square.y0
+                && y < square.y0 + square.side;
+            if inside {
+                continue;
+            }
+            total += 1;
+            light += usize::from(!dark[y * width + x]);
+        }
+    }
+    total > 0 && light * 10 >= total * RING_LIGHT_TENTHS
+}
+
+/// The squares that could be fiducials. Fiducials are nearly the same size, so the
+/// bound is three quarters of the largest side: a dark square elsewhere in the photo,
+/// such as a screen's UI, is smaller and must not be taken for a corner. A steep
+/// angle can shrink a far fiducial, so when fewer than four squares pass, the bound
+/// relaxes to a half and then a quarter.
+fn fiducial_candidates(squares: &[Square]) -> Vec<Square> {
+    let largest = squares.iter().map(|square| square.side).max().unwrap_or(0);
+    // Each bound is numerator / denominator of the largest side.
+    let at_least = |numerator: usize, denominator: usize| -> Vec<Square> {
+        squares
+            .iter()
+            .copied()
+            .filter(|square| square.side * denominator >= largest * numerator)
+            .collect()
+    };
+    for (numerator, denominator) in [(3, 4), (1, 2)] {
+        let candidates = at_least(numerator, denominator);
+        if candidates.len() >= 4 {
+            return candidates;
+        }
+    }
+    at_least(1, 4)
+}
+
+/// The largest side among the fiducial candidates that do not touch the photo's
+/// edge, which is the fiducial size. Falls back to the largest candidate when every
+/// candidate touches the edge, as a flush-framed tile's fiducials do.
+fn nominal_side(squares: &[Square], width: usize, height: usize) -> f64 {
+    let interior = squares
+        .iter()
+        .filter(|square| !square.touches_edge(width, height))
+        .map(|square| square.side)
+        .max();
+    let side = interior
+        .unwrap_or_else(|| squares.iter().map(|square| square.side).max().unwrap_or(0));
+    side as f64
+}
+
+/// The centre of a fiducial the photo's edge cuts off, from the run of dark pixels
+/// the fiducial shows along that edge. The run is as wide as the fiducial, so its
+/// width gives the side even when the square found inside the run covers only part
+/// of it. `None` when the square touches no edge, or the run is not about the
+/// nominal side wide.
+fn edge_run_centre(
+    dark: &[bool],
+    width: usize,
+    height: usize,
+    square: Square,
+    nominal: f64,
+) -> Option<(f64, f64)> {
+    let at = |x: usize, y: usize| dark[y * width + x];
+    let (x0, y0, side) = (square.x0, square.y0, square.side);
+    let (x1, y1) = (x0 + side, y0 + side);
+    let (mid_x, mid_y) = (x0 + side / 2, y0 + side / 2);
+    // The run of lines, through `centre`, whose dark depth from the edge is at least
+    // RUN_MIN_DEPTH. Returns its start, end and median depth.
+    let run = |depth: &dyn Fn(usize) -> usize, count: usize, centre: usize| {
+        if depth(centre) < RUN_MIN_DEPTH {
+            return None;
+        }
+        let (mut start, mut end) = (centre, centre + 1);
+        while start > 0 && depth(start - 1) >= RUN_MIN_DEPTH {
+            start -= 1;
+        }
+        while end < count && depth(end) >= RUN_MIN_DEPTH {
+            end += 1;
+        }
+        let mut depths: Vec<usize> = (start..end).map(|i| depth(i)).collect();
+        depths.sort_unstable();
+        Some((start, end, depths[depths.len() / 2]))
+    };
+    let fits = |w: usize| (w as f64 - nominal).abs() <= RUN_SIDE_TOLERANCE * nominal;
+
+    if y0 == 0 {
+        let depth = |x: usize| (0..height).take_while(|&y| at(x, y)).count();
+        if let Some((a, b, h)) = run(&depth, width, mid_x) {
+            if fits(b - a) {
+                return Some(((a + b) as f64 / 2.0, h as f64 - (b - a) as f64 / 2.0));
+            }
+        }
+    }
+    if y1 == height {
+        let depth = |x: usize| (0..height).rev().take_while(|&y| at(x, y)).count();
+        if let Some((a, b, h)) = run(&depth, width, mid_x) {
+            if fits(b - a) {
+                return Some((
+                    (a + b) as f64 / 2.0,
+                    (height - h) as f64 + (b - a) as f64 / 2.0,
+                ));
+            }
+        }
+    }
+    if x0 == 0 {
+        let depth = |y: usize| (0..width).take_while(|&x| at(x, y)).count();
+        if let Some((a, b, h)) = run(&depth, height, mid_y) {
+            if fits(b - a) {
+                return Some((h as f64 - (b - a) as f64 / 2.0, (a + b) as f64 / 2.0));
+            }
+        }
+    }
+    if x1 == width {
+        let depth = |y: usize| (0..width).rev().take_while(|&x| at(x, y)).count();
+        if let Some((a, b, h)) = run(&depth, height, mid_y) {
+            if fits(b - a) {
+                return Some((
+                    (width - h) as f64 + (b - a) as f64 / 2.0,
+                    (a + b) as f64 / 2.0,
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The centre of a fiducial. A square the photo's edge cuts off is measured from
+/// its uncut side, half the nominal side in, so the centre is the fiducial's own
+/// rather than that of the visible part.
+fn fiducial_centre(square: Square, width: usize, height: usize, nominal: f64) -> (f64, f64) {
+    let side = square.side as f64;
+    let (x0, y0) = (square.x0 as f64, square.y0 as f64);
+    let (x1, y1) = (x0 + side, y0 + side);
+    let cut_left = square.x0 == 0;
+    let cut_right = square.x0 + square.side == width;
+    let cut_top = square.y0 == 0;
+    let cut_bottom = square.y0 + square.side == height;
+    let cx = match (cut_left, cut_right) {
+        (true, false) => x1 - nominal / 2.0,
+        (false, true) => x0 + nominal / 2.0,
+        _ => x0 + side / 2.0,
+    };
+    let cy = match (cut_top, cut_bottom) {
+        (true, false) => y1 - nominal / 2.0,
+        (false, true) => y0 + nominal / 2.0,
+        _ => y0 + side / 2.0,
+    };
+    (cx, cy)
 }
 
 /// Threshold for "dark": `scale` times the 95th-percentile brightness of the photo.
@@ -1171,7 +1453,7 @@ mod tests {
         };
         let weights = std::fs::read(std::path::PathBuf::from(dir).join("m05_classifier_f32.bin"))
             .expect("M05 weights");
-        let classifier = SymbolClassifier::new(&weights, 64, 1.325).expect("M05 loads");
+        let classifier = SymbolClassifier::new(&weights, 64, 0.925).expect("M05 loads");
 
         let mut report = String::new();
         let mut regressions = Vec::new();
@@ -1220,7 +1502,7 @@ mod tests {
         };
         let weights = std::fs::read(std::path::PathBuf::from(dir).join("m05_classifier_f32.bin"))
             .expect("M05 weights");
-        let classifier = SymbolClassifier::new(&weights, 64, 1.325).expect("M05 loads");
+        let classifier = SymbolClassifier::new(&weights, 64, 0.925).expect("M05 loads");
         let data = payload_seeded(0);
         let photo = photograph(&tile(&data), 900, FRONTAL, 0.0, 1.0);
         const RUNS: u32 = 5;
@@ -1248,5 +1530,26 @@ mod tests {
     fn refuses_a_photo_without_a_tile() {
         let blank = RgbImage::from_pixel(640, 480, Rgb([255, 255, 255]));
         assert!(decode_photo(&blank).is_err());
+    }
+
+    /// A clean render has its fiducials flush with the image edge, so none of them
+    /// has an uncut side to measure its size from. Its fiducial centres must still
+    /// land on the ideal corners, and the tile must read.
+    #[test]
+    fn fiducial_centres_of_a_flush_clean_tile_are_the_ideal_corners() {
+        let clean = tile(&payload());
+        let found = find_fiducials(&clean, 0.7, true).expect("fiducials");
+        for (found, ideal) in found.iter().zip(cgg::fiducial_centres(Geometry::DEFAULT)) {
+            assert!(
+                (found.0 - ideal.0).abs() <= 1.0 && (found.1 - ideal.1).abs() <= 1.0,
+                "found {found:?} for the ideal corner {ideal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_a_clean_tile_with_fiducials_flush_with_the_edge() {
+        let payload = payload();
+        assert_eq!(decode_photo(&tile(&payload)).unwrap(), payload);
     }
 }

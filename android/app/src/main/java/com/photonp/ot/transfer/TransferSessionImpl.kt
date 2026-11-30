@@ -112,8 +112,12 @@ class TransferSessionImpl private constructor(
                 onSuccess = { it ?: return@withContext PhotonpResult.Failure(PhotonpError.FountainDecodeFailed("no file")) },
                 onFailure = { err, cause -> return@withContext PhotonpResult.Failure(err, cause) },
             )
-            val expected = metadata.sha256Hex
-            val stored = fileStore.store(reconstructed, metadata).fold(
+            // The native decoder has already checked these bytes against the SHA-256 in the
+            // packet headers. A transfer whose wire carries no file description records the
+            // file by its own bytes; comparing with a placeholder digest always failed.
+            val described = if (metadata.digestKnown) metadata else metadata.describing(reconstructed)
+            val expected = described.sha256Hex
+            val stored = fileStore.store(reconstructed, described).fold(
                 onSuccess = { it },
                 onFailure = { err, cause -> return@withContext PhotonpResult.Failure(err, cause) },
             )
@@ -129,7 +133,7 @@ class TransferSessionImpl private constructor(
             }
             val success = TransferResult.Success(
                 outputUri = stored.uri,
-                metadata = metadata,
+                metadata = described,
                 elapsedMillis = System.currentTimeMillis() - startedAtMillis.get(),
                 totalBytesReceived = reconstructed.size.toLong(),
                 framesConsumed = framesProcessed.get(),

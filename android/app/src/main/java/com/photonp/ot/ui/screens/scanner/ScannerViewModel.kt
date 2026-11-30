@@ -10,6 +10,8 @@ import com.photonp.ot.data.preferences.PhotonpPreferences
 import com.photonp.ot.motor.MotorController
 import com.photonp.ot.session.ScanSession
 import com.photonp.ot.session.SessionFactory
+import com.photonp.ot.session.SessionResult
+import com.photonp.ot.transfer.CompletedTransfers
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,6 +39,7 @@ class ScannerViewModel @Inject constructor(
     private val motorController: MotorController,
     private val preferences: PhotonpPreferences,
     private val logger: PhotonpLogger,
+    private val completedTransfers: CompletedTransfers,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ScannerUiState())
@@ -78,6 +81,8 @@ class ScannerViewModel @Inject constructor(
             }
             viewModelScope.launch {
                 created.result.collect { result ->
+                    // Stored before the screen is told, so the result screen can find it.
+                    if (result is SessionResult.Completed) completedTransfers.put(result.transfer)
                     if (result != null) _uiState.update { it.copy(terminalResult = result) }
                 }
             }

@@ -54,7 +54,7 @@ object PhotonpConstants {
     const val MODEL_DECISION_THRESHOLD: Float = 0.55f
     // Softmax temperature for M5, fitted on held-out simulated captures
     // (python/ml/train_m05_channel.py, m05_channel_report.json). Below 1 sharpens the output.
-    const val MODEL_TEMPERATURE: Float = 1.325f
+    const val MODEL_TEMPERATURE: Float = 0.925f
     const val CHANNEL_STATE_HISTORY: Int = 16
     const val SYMBOL_ALPHABET_SIZE_DENSE: Int = 64          // 16 shapes × 4 pure inks
 

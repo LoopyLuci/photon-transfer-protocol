@@ -16,6 +16,7 @@ import com.photonp.ot.session.ScanSession
 import com.photonp.ot.session.SessionFactory
 import com.photonp.ot.session.SessionResult
 import com.photonp.ot.session.SessionState
+import com.photonp.ot.transfer.CompletedTransfers
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
@@ -242,6 +243,7 @@ private class ScannerFixture {
         motorController = motorController,
         preferences = preferences,
         logger = logger,
+        completedTransfers = CompletedTransfers(),
     )
 
     /** Makes the factory hand out a session that starts with [startResult] and reports [result]. */

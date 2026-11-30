@@ -14,14 +14,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photonp.ot.data.model.TransferMode
+import com.photonp.ot.data.model.TransferResult
+import com.photonp.ot.transfer.CompletedTransfers
 import com.photonp.ot.ui.components.PhotonpTopBar
 import com.photonp.ot.ui.components.formatBytes
 import com.photonp.ot.ui.components.formatEta
@@ -33,13 +35,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 
 /**
- * Result detail screen.
+ * Result detail screen, for a transfer completed in this app run.
  *
- * In the current batch the result is reconstructed from the navigation
- * argument only; Batch 11's result cache populates the full metadata.
- * The screen is intentionally read-only: a completed transfer's job is
- * done, and the only actions are "open" (handled by the delivering
- * Intent) and "back".
+ * The result comes from [CompletedTransfers], by the id the scanner passes on. Results are not
+ * kept across app launches yet, so an id from an earlier launch shows a note instead.
+ * The screen is read-only: the delivering Intent handles "open", and "back" leaves.
  */
 @Composable
 fun ResultDetailScreen(
@@ -47,6 +47,7 @@ fun ResultDetailScreen(
     onBack: () -> Unit,
     viewModel: ResultDetailViewModel = hiltViewModel(),
 ) {
+    LaunchedEffect(sessionResultId) { viewModel.load(sessionResultId) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -60,6 +61,19 @@ fun ResultDetailScreen(
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            val result = uiState
+            if (result == null) {
+                item {
+                    Text(
+                        text = "This result is no longer available. Results are kept only " +
+                            "until the app is closed.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = PhotonpColors.TextSecondary,
+                    )
+                }
+                return@LazyColumn
+            }
+
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -71,21 +85,21 @@ fun ResultDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = uiState.fileName,
+                            text = result.fileName,
                             style = MaterialTheme.typography.headlineMedium,
                             color = PhotonpColors.TextPrimary,
                         )
                         Text(
-                            text = uiState.mimeType,
+                            text = result.mimeType,
                             style = MaterialTheme.typography.labelSmall,
                             color = PhotonpColors.TextSecondary,
                         )
                         HorizontalDivider(color = PhotonpColors.Outline)
-                        DetailRow("Size", formatBytes(uiState.sizeBytes))
-                        DetailRow("Mode", uiState.mode.displayName)
-                        DetailRow("Duration", formatEta(uiState.elapsedMillis))
-                        DetailRow("Frames consumed", uiState.framesConsumed.toString())
-                        DetailRow("SHA-256", uiState.sha256Short)
+                        DetailRow("Size", formatBytes(result.sizeBytes))
+                        DetailRow("Mode", result.mode.displayName)
+                        DetailRow("Duration", formatEta(result.elapsedMillis))
+                        DetailRow("Frames consumed", result.framesConsumed.toString())
+                        DetailRow("SHA-256", result.sha256Short)
                     }
                 }
             }
@@ -93,7 +107,7 @@ fun ResultDetailScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (uiState.verified) {
+                    color = if (result.verified) {
                         PhotonpColors.Success.copy(alpha = 0.12f)
                     } else {
                         PhotonpColors.Error.copy(alpha = 0.12f)
@@ -101,13 +115,13 @@ fun ResultDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = if (uiState.verified) {
+                        text = if (result.verified) {
                             "✓ SHA-256 verified — the file is intact."
                         } else {
                             "Integrity check did not match. The file was discarded."
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (uiState.verified) PhotonpColors.Success else PhotonpColors.Error,
+                        color = if (result.verified) PhotonpColors.Success else PhotonpColors.Error,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
@@ -137,21 +151,30 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @HiltViewModel
-class ResultDetailViewModel @Inject constructor() : ViewModel() {
+class ResultDetailViewModel @Inject constructor(
+    private val completedTransfers: CompletedTransfers,
+) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(
-        ResultDetailUiState(
-            fileName = "Transfer",
-            mimeType = "application/octet-stream",
-            sizeBytes = 0L,
-            mode = TransferMode.STATIC,
-            elapsedMillis = 0L,
-            framesConsumed = 0L,
-            sha256Short = "—",
-            verified = false,
-        ),
+    private val _uiState = MutableStateFlow<ResultDetailUiState?>(null)
+
+    /** Null when no completed transfer has the id the screen was opened with. */
+    val uiState: StateFlow<ResultDetailUiState?> = _uiState.asStateFlow()
+
+    fun load(id: String) {
+        _uiState.value = completedTransfers.get(id)?.toUiState()
+    }
+
+    /** A success exists only once the decoder's packet digests and the stored file agree. */
+    private fun TransferResult.Success.toUiState() = ResultDetailUiState(
+        fileName = metadata.fileName,
+        mimeType = metadata.mimeType,
+        sizeBytes = totalBytesReceived,
+        mode = mode,
+        elapsedMillis = elapsedMillis,
+        framesConsumed = framesConsumed,
+        sha256Short = metadata.sha256Hex.take(16) + "…",
+        verified = true,
     )
-    val uiState: StateFlow<ResultDetailUiState> = _uiState.asStateFlow()
 }
 
 data class ResultDetailUiState(

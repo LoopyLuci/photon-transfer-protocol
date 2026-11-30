@@ -322,16 +322,16 @@ class StaticSession(
         private const val TILE_ANGULAR_SIZE_RAD = 0.25f
 
         /**
-         * Placeholder used only until the root block supplies real
-         * metadata. The `TransferSessionImpl` replaces it as soon as the
-         * codec exposes the header; the placeholder is never shown to the
-         * user.
+         * Placeholder for a transfer whose wire carries no file metadata (the
+         * packet format has no slot for it yet). `TransferSessionImpl` describes
+         * the received file from its bytes when the transfer completes, so the
+         * placeholder's digest is never compared.
          */
         private val PLACEHOLDER_METADATA = FileMetadata(
             fileName = "pending",
             mimeType = "application/octet-stream",
             sizeBytes = 0L,
-            sha256Hex = "0".repeat(64),
+            sha256Hex = FileMetadata.UNKNOWN_SHA256_HEX,
             segmentSizeBytes = PhotonpConstants.FOUNTAIN_SEGMENT_BYTES,
             segmentCount = 0,
             formatVersion = PhotonpConstants.FORMAT_VERSION,
