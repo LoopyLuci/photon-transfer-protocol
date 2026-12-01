@@ -34,17 +34,15 @@ use crate::{hash, rs};
 /// Number of shapes. A symbol's low four bits select the shape.
 pub const SHAPE_COUNT: usize = 16;
 
-/// Colours by index. A symbol's high bits select the colour. Dense64 uses the
-/// first four entries and DensePlus128 uses all eight. Both versions share it.
-pub const PALETTE: [[u8; 3]; 8] = [
-    [220, 40, 40],  // 0 red
-    [40, 160, 60],  // 1 green
-    [40, 90, 220],  // 2 blue
-    [20, 20, 20],   // 3 black
-    [245, 130, 30], // 4 orange
-    [140, 60, 180], // 5 purple
-    [0, 170, 190],  // 6 cyan
-    [200, 170, 0],  // 7 gold
+/// Colours by index. A symbol's high two bits select the colour. There are four
+/// individual inks and no blends: a blend such as orange or cyan sits between
+/// two of these, so a camera or a screen can move it onto a neighbour. Both wire
+/// versions share this palette.
+pub const PALETTE: [[u8; 3]; 4] = [
+    [230, 30, 30], // 0 red
+    [30, 185, 60], // 1 green
+    [30, 80, 230], // 2 blue
+    [20, 20, 20],  // 3 black
 ];
 
 /// Shapes by index in version 2, as drawn in a cell that spans [-1, 1] on both
@@ -92,9 +90,6 @@ pub const SHAPES_V1: [Shape; SHAPE_COUNT] = [
 /// Bits per cell in the Dense64 alphabet. Header cells always use it.
 const DENSE_BITS: u32 = 6;
 
-/// Bits per cell in the DensePlus128 alphabet.
-const DENSE_PLUS_BITS: u32 = 7;
-
 /// Check bytes that protect each header, so a few misread header cells are repaired.
 const HEADER_PARITY: usize = 16;
 
@@ -124,7 +119,9 @@ const V2_HEADER_CODEWORD_BYTES: usize = V2_HEADER_BYTES + HEADER_PARITY;
 const V2_HEADER_CELLS: usize = (V2_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BITS as usize);
 
 const MODE_DENSE64: u8 = 0;
-const MODE_DENSE_PLUS_128: u8 = 1;
+/// Mode code of the retired DensePlus128 alphabet. It is reserved so that such a
+/// tile is refused with a clear error and never misread as Dense64.
+const MODE_RETIRED_DENSE_PLUS_128: u8 = 1;
 
 /// Summed distance from white (out of 765) that a cell's strongest pixel needs
 /// before the cell counts as inked at all. Below it, the cell is blank.
@@ -466,7 +463,8 @@ pub fn measure_cells(
     cells
         .iter()
         .map(|&cell| {
-            let reading = read_cell(image, cell, geometry, &templates);
+            let peak = cell_peak(image, cell, geometry);
+            let reading = read_cell(image, cell, geometry, &templates, peak, INK_THRESHOLD);
             CellMeasure {
                 shape: usize::from(reading.shape),
                 shape_margin: reading.shape_margin,
@@ -519,19 +517,7 @@ enum Attempt {
 /// an unsupported version, or a tile whose payload fails its SHA-256 check.
 pub fn decode_tile(image: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, String> {
     check_geometry(geometry)?;
-    let expected = (
-        geometry.cols as u32 * geometry.cell_px,
-        geometry.rows as u32 * geometry.cell_px,
-    );
-    if image.dimensions() != expected {
-        return Err(format!(
-            "image is {}×{} px; this geometry needs {}×{}",
-            image.width(),
-            image.height(),
-            expected.0,
-            expected.1
-        ));
-    }
+    check_image(image, geometry)?;
     match decode_as(image, geometry, Version::Two) {
         Attempt::Read(payload) => Ok(payload),
         Attempt::Failed(error) => Err(error),
@@ -548,21 +534,263 @@ pub fn decode_tile(image: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, Stri
 fn decode_as(image: &RgbImage, geometry: Geometry, version: Version) -> Attempt {
     let templates = shape_templates(geometry.cell_px, version.shapes());
     let cells: Vec<usize> = data_cells(geometry).collect();
-    // Every cell is read and the colour centres are calibrated on the whole
-    // tile, which is far more reference than the header alone.
+    let peaks: Vec<u32> = cells
+        .iter()
+        .map(|&cell| cell_peak(image, cell, geometry))
+        .collect();
+    // The first threshold is the fixed one, which a well-exposed tile needs. A
+    // dim or washed-out tile can leave every peak below it, so the next
+    // threshold comes from the tile's own peaks.
+    let mut best = Attempt::NotThisVersion;
+    for threshold in ink_thresholds(&peaks) {
+        // Every cell is read and the colour centres are calibrated on the whole
+        // tile, which is far more reference than the header alone.
+        let (symbols, margins) =
+            read_symbols(image, geometry, &templates, &cells, &peaks, threshold);
+        let attempt = match version {
+            Version::One => decode_version_1(&symbols, &margins),
+            Version::Two => decode_version_2(&symbols, &margins),
+        };
+        match attempt {
+            Attempt::Read(payload) => return Attempt::Read(payload),
+            Attempt::Failed(error) => {
+                best = Attempt::Failed(error);
+            }
+            Attempt::NotThisVersion => {}
+        }
+    }
+    best
+}
+
+/// Reads each cell of `cells` with the deterministic reader and calibrates the
+/// colour centres on the whole set. Returns one symbol and margin per cell.
+fn read_symbols(
+    image: &RgbImage,
+    geometry: Geometry,
+    templates: &[Vec<f64>],
+    cells: &[usize],
+    peaks: &[u32],
+    threshold: u32,
+) -> (Vec<u8>, Vec<f64>) {
     let readings: Vec<CellReading> = cells
         .iter()
-        .map(|&cell| read_cell(image, cell, geometry, &templates))
+        .zip(peaks)
+        .map(|(&cell, &peak)| read_cell(image, cell, geometry, templates, peak, threshold))
         .collect();
     let centres = calibrate(&inks(&readings));
-    let (symbols, margins): (Vec<u8>, Vec<f64>) = readings
+    readings
         .iter()
         .map(|&reading| read_symbol(reading, &centres))
-        .unzip();
-    match version {
-        Version::One => decode_version_1(&symbols, &margins),
-        Version::Two => decode_version_2(&symbols, &margins),
+        .unzip()
+}
+
+/// The symbols and margins the deterministic reader reads from a version 2 tile,
+/// one per data cell. On a clean tile these are the symbols the encoder wrote, so
+/// tests use them as the truth.
+#[cfg(test)]
+pub(crate) fn read_symbols_deterministic(
+    image: &RgbImage,
+    geometry: Geometry,
+) -> (Vec<u8>, Vec<f64>) {
+    let templates = shape_templates(geometry.cell_px, Version::Two.shapes());
+    let cells: Vec<usize> = data_cells(geometry).collect();
+    let peaks: Vec<u32> = cells
+        .iter()
+        .map(|&cell| cell_peak(image, cell, geometry))
+        .collect();
+    read_symbols(image, geometry, &templates, &cells, &peaks, INK_THRESHOLD)
+}
+
+/// Reads one cell patch (see [`cell_patch`]). Returns the symbol and its margin over
+/// the runner-up, or `None` when the reader cannot read the patch.
+pub type CellReader<'a> = dyn Fn(&[f32]) -> Option<(u8, f64)> + Sync + 'a;
+
+/// Side of a cell patch, in pixels: the input size of the neural cell reader.
+pub const PATCH_SIDE: u32 = 16;
+
+/// Values in one cell patch: [`PATCH_SIDE`] squared pixels, three channels each.
+pub const PATCH_LEN: usize = (PATCH_SIDE * PATCH_SIDE * 3) as usize;
+
+/// Fills `out` with `cell` as a [`PATCH_SIDE`] square of RGB values in [0, 1],
+/// row by row. Each patch pixel samples the cell at its own centre, so a cell of any
+/// size fits the reader's fixed input.
+pub fn cell_patch(image: &RgbImage, cell: usize, geometry: Geometry, out: &mut [f32]) {
+    assert_eq!(out.len(), PATCH_LEN, "a cell patch holds PATCH_LEN values");
+    let (x0, y0) = cell_origin(cell, geometry);
+    let cell_px = geometry.cell_px;
+    for v in 0..PATCH_SIDE {
+        let py = ((2 * v + 1) * cell_px / (2 * PATCH_SIDE)).min(cell_px - 1);
+        for u in 0..PATCH_SIDE {
+            let px = ((2 * u + 1) * cell_px / (2 * PATCH_SIDE)).min(cell_px - 1);
+            let [r, g, b] = image.get_pixel(x0 + px, y0 + py).0;
+            let index = ((v * PATCH_SIDE + u) * 3) as usize;
+            out[index] = f32::from(r) / 255.0;
+            out[index + 1] = f32::from(g) / 255.0;
+            out[index + 2] = f32::from(b) / 255.0;
+        }
     }
+}
+
+/// Decodes a rectified tile with `read`, one cell at a time, and checks it as
+/// `decode_tile` does. The header cells are read first. The tile's version must show
+/// in the header before the body is read, so a tile in the wrong orientation costs
+/// only the header.
+pub fn decode_tile_classified(
+    image: &RgbImage,
+    geometry: Geometry,
+    read: &CellReader<'_>,
+) -> Result<Vec<u8>, String> {
+    check_geometry(geometry)?;
+    check_image(image, geometry)?;
+    let cells: Vec<usize> = data_cells(geometry).collect();
+    let header_cells = V1_HEADER_CELLS.max(V2_HEADER_CELLS);
+    let mut symbols = vec![0u8; cells.len()];
+    let mut margins = vec![0f64; cells.len()];
+    read_classified(
+        image,
+        geometry,
+        &cells[..header_cells],
+        read,
+        &mut symbols[..header_cells],
+        &mut margins[..header_cells],
+    )?;
+
+    // The body is still zero here. A version whose header decodes gives a result
+    // other than NotThisVersion, and any other header gives NotThisVersion.
+    let version = if !matches!(
+        decode_version_2(&symbols, &margins),
+        Attempt::NotThisVersion
+    ) {
+        Version::Two
+    } else if !matches!(
+        decode_version_1(&symbols, &margins),
+        Attempt::NotThisVersion
+    ) {
+        Version::One
+    } else {
+        return Err("not a CGG tile".to_string());
+    };
+
+    read_classified_parallel(
+        image,
+        geometry,
+        &cells[header_cells..],
+        read,
+        &mut symbols[header_cells..],
+        &mut margins[header_cells..],
+    )?;
+    let attempt = match version {
+        Version::Two => decode_version_2(&symbols, &margins),
+        Version::One => decode_version_1(&symbols, &margins),
+    };
+    match attempt {
+        Attempt::Read(payload) => Ok(payload),
+        Attempt::Failed(error) => Err(error),
+        Attempt::NotThisVersion => Err("not a CGG tile".to_string()),
+    }
+}
+
+/// Reads each cell in `cells` with `read`, writing its symbol and margin.
+fn read_classified(
+    image: &RgbImage,
+    geometry: Geometry,
+    cells: &[usize],
+    read: &CellReader<'_>,
+    symbols: &mut [u8],
+    margins: &mut [f64],
+) -> Result<(), String> {
+    let mut patch = [0f32; PATCH_LEN];
+    for ((&cell, symbol), margin) in cells.iter().zip(symbols.iter_mut()).zip(margins.iter_mut()) {
+        cell_patch(image, cell, geometry, &mut patch);
+        let (value, gap) =
+            read(&patch).ok_or_else(|| "the cell reader could not read a cell".to_string())?;
+        *symbol = value;
+        *margin = gap;
+    }
+    Ok(())
+}
+
+/// `read_classified` with the cells split across threads. Each cell is read on its
+/// own, so the result does not depend on how the cells are split.
+fn read_classified_parallel(
+    image: &RgbImage,
+    geometry: Geometry,
+    cells: &[usize],
+    read: &CellReader<'_>,
+    symbols: &mut [u8],
+    margins: &mut [f64],
+) -> Result<(), String> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 4);
+    let chunk = cells.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = cells
+            .chunks(chunk)
+            .zip(symbols.chunks_mut(chunk))
+            .zip(margins.chunks_mut(chunk))
+            .map(|((cells, symbols), margins)| {
+                scope.spawn(move || read_classified(image, geometry, cells, read, symbols, margins))
+            })
+            .collect();
+        workers.into_iter().try_for_each(|worker| {
+            worker
+                .join()
+                .unwrap_or_else(|_| Err("the cell reader thread failed".to_string()))
+        })
+    })
+}
+
+/// Ink thresholds to try, in order: the fixed threshold, then Otsu's split of the
+/// tile's own cell peaks into blank and inked cells. The second only applies
+/// when the two differ and the split is a real one.
+fn ink_thresholds(peaks: &[u32]) -> Vec<u32> {
+    let mut thresholds = vec![INK_THRESHOLD];
+    if let Some(split) = otsu_split(peaks) {
+        if split.abs_diff(INK_THRESHOLD) > 10 {
+            thresholds.push(split);
+        }
+    }
+    thresholds
+}
+
+/// Otsu's threshold over the cell peaks: the value that best separates blank
+/// cells from inked ones. `None` when the peaks have no clear two-group shape.
+fn otsu_split(peaks: &[u32]) -> Option<u32> {
+    const LEVELS: usize = 766;
+    let mut histogram = vec![0f64; LEVELS];
+    for &peak in peaks {
+        histogram[(peak as usize).min(LEVELS - 1)] += 1.0;
+    }
+    let total = peaks.len() as f64;
+    if total == 0.0 {
+        return None;
+    }
+    let total_sum: f64 = histogram
+        .iter()
+        .enumerate()
+        .map(|(v, &n)| v as f64 * n)
+        .sum();
+    let (mut weight_below, mut sum_below) = (0.0, 0.0);
+    let mut best: Option<(f64, u32)> = None;
+    for (level, &count) in histogram.iter().enumerate().take(LEVELS - 1) {
+        weight_below += count;
+        sum_below += level as f64 * count;
+        let weight_above = total - weight_below;
+        if weight_below == 0.0 || weight_above == 0.0 {
+            continue;
+        }
+        let mean_below = sum_below / weight_below;
+        let mean_above = (total_sum - sum_below) / weight_above;
+        let between = weight_below * weight_above * (mean_below - mean_above).powi(2);
+        if best.is_none_or(|(score, _)| between > score) {
+            best = Some((between, level as u32));
+        }
+    }
+    best.and_then(|(score, level)| {
+        // A real split separates the groups by a margin, so require some spread.
+        (score > 0.0 && level > 0 && level < 765).then_some(level)
+    })
 }
 
 /// Decodes a version 2 tile from its symbols and their margins.
@@ -709,7 +937,7 @@ pub fn decode_png(png: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Renders the glyph set for review as a PNG: one row per shape and one
-/// column per palette colour, each cell a symbol of the DensePlus128 alphabet.
+/// column per palette colour, each cell a symbol of the Dense64 alphabet.
 pub fn glyph_sheet_png(cell_px: u32) -> Result<Vec<u8>, String> {
     if cell_px < 4 {
         return Err("glyph cells need at least 4 px".to_string());
@@ -749,6 +977,24 @@ fn to_png(image: RgbImage) -> Result<Vec<u8>, String> {
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|e| format!("PNG encoding failed: {e}"))?;
     Ok(png.into_inner())
+}
+
+/// Checks that `image` is exactly the size `geometry` draws.
+fn check_image(image: &RgbImage, geometry: Geometry) -> Result<(), String> {
+    let expected = (
+        geometry.cols as u32 * geometry.cell_px,
+        geometry.rows as u32 * geometry.cell_px,
+    );
+    if image.dimensions() != expected {
+        return Err(format!(
+            "image is {}×{} px; this geometry needs {}×{}",
+            image.width(),
+            image.height(),
+            expected.0,
+            expected.1
+        ));
+    }
+    Ok(())
 }
 
 fn check_geometry(geometry: Geometry) -> Result<(), String> {
@@ -827,27 +1073,22 @@ fn fill_cell(image: &mut RgbImage, x0: u32, y0: u32, cell_px: u32, colour: Rgb<u
 fn body_bits(mode: AlphabetMode) -> Result<u32, String> {
     match mode {
         AlphabetMode::Dense64 => Ok(DENSE_BITS),
-        AlphabetMode::DensePlus128 => Ok(DENSE_PLUS_BITS),
-        AlphabetMode::Readable52 => {
-            Err("Readable52 needs alphanumeric glyphs, which are not implemented yet".to_string())
-        }
     }
 }
 
-/// Header code for a mode. Callers have already passed `body_bits`, so
-/// Readable52 is never seen here.
+/// Header code for a mode.
 fn mode_code(mode: AlphabetMode) -> Result<u8, String> {
     match mode {
         AlphabetMode::Dense64 => Ok(MODE_DENSE64),
-        AlphabetMode::DensePlus128 => Ok(MODE_DENSE_PLUS_128),
-        AlphabetMode::Readable52 => Err("Readable52 has no tile mode code yet".to_string()),
     }
 }
 
 fn body_bits_for_code(code: u8) -> Result<u32, String> {
     match code {
         MODE_DENSE64 => Ok(DENSE_BITS),
-        MODE_DENSE_PLUS_128 => Ok(DENSE_PLUS_BITS),
+        MODE_RETIRED_DENSE_PLUS_128 => Err(
+            "this tile uses the retired DensePlus128 alphabet, which is no longer read".to_string(),
+        ),
         other => Err(format!("unknown tile mode {other}")),
     }
 }
@@ -901,26 +1142,36 @@ struct CellReading {
 
 /// Reads one cell: the shape whose outline correlates best with the cell's
 /// darkness, and the direction of the mean of its ink.
+/// The darkest pixel of `cell`, as summed distance from white (out of 765).
+fn cell_peak(image: &RgbImage, cell: usize, geometry: Geometry) -> u32 {
+    let cell_px = geometry.cell_px;
+    let (x0, y0) = cell_origin(cell, geometry);
+    (0..cell_px * cell_px)
+        .map(|i| {
+            let [r, g, b] = image.get_pixel(x0 + i % cell_px, y0 + i / cell_px).0;
+            765 - (u32::from(r) + u32::from(g) + u32::from(b))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn read_cell(
     image: &RgbImage,
     cell: usize,
     geometry: Geometry,
     templates: &[Vec<f64>],
+    peak: u32,
+    ink_threshold: u32,
 ) -> CellReading {
     let cell_px = geometry.cell_px;
-    let x0 = (cell % geometry.cols) as u32 * cell_px;
-    let y0 = (cell / geometry.cols) as u32 * cell_px;
+    let (x0, y0) = cell_origin(cell, geometry);
     let darkness = |px: u32, py: u32| {
         let [r, g, b] = image.get_pixel(x0 + px, y0 + py).0;
         765 - (u32::from(r) + u32::from(g) + u32::from(b))
     };
     // A blurred edge is judged at the midpoint between white and the cell's
     // strongest ink, where the true edge lies. A cell with no strong ink is blank.
-    let peak = (0..cell_px * cell_px)
-        .map(|i| darkness(i % cell_px, i / cell_px))
-        .max()
-        .unwrap_or(0);
-    let level = if peak > INK_THRESHOLD {
+    let level = if peak > ink_threshold {
         peak / 2
     } else {
         u32::MAX
@@ -986,12 +1237,17 @@ fn direction(v: [f64; 3]) -> [f64; 3] {
 const CALIBRATION_PASSES: usize = 5;
 const MIN_CALIBRATION_CELLS: usize = 8;
 
+/// Smallest distance between two calibrated colour directions (each of unit
+/// length). Closer centres mean the photo merged two inks.
+const MIN_CENTRE_SEPARATION: f64 = 0.12;
+
 /// The direction of each palette colour as this camera shows it. Starts from
 /// the palette and moves each centre to the mean of the cells that read as it
 /// (k-means). A camera shifts hues in ways a fixed table cannot follow, but the
 /// cells of the tile itself show how each colour looks in this photo.
 fn calibrate(inks: &[[f64; 3]]) -> [[f64; 3]; PALETTE.len()] {
-    let mut centres = PALETTE.map(|colour| direction(colour.map(|c| f64::from(255 - c))));
+    let palette = palette_centres();
+    let mut centres = palette;
     for _ in 0..CALIBRATION_PASSES {
         let mut sums = [[0f64; 3]; PALETTE.len()];
         let mut counts = [0usize; PALETTE.len()];
@@ -1009,7 +1265,26 @@ fn calibrate(inks: &[[f64; 3]]) -> [[f64; 3]; PALETTE.len()] {
             }
         }
     }
-    centres
+    // Centres that have collapsed onto one another do not describe this photo's
+    // inks, so the palette's own centres are used instead of a merged colour.
+    let separated = (0..PALETTE.len()).all(|i| {
+        (i + 1..PALETTE.len()).all(|j| {
+            let gap: f64 = (0..3)
+                .map(|c| (centres[i][c] - centres[j][c]).powi(2))
+                .sum();
+            gap.sqrt() >= MIN_CENTRE_SEPARATION
+        })
+    });
+    if separated {
+        centres
+    } else {
+        palette
+    }
+}
+
+/// The palette's colours as ink directions, before any calibration.
+fn palette_centres() -> [[f64; 3]; PALETTE.len()] {
+    PALETTE.map(|colour| direction(colour.map(|c| f64::from(255 - c))))
 }
 
 /// Index of the centre nearest `ink`, and how much nearer it is than the
@@ -1039,7 +1314,9 @@ fn read_symbol(reading: CellReading, centres: &[[f64; 3]]) -> (u8, f64) {
             let (index, margin) = nearest(ink, centres);
             (index as u8, margin)
         }
-        None => (0, f64::MAX),
+        // A cell with no ink has no colour to read. It is unsure, so the
+        // error correction treats it as an erasure rather than trusting it.
+        None => (0, 0.0),
     };
     (
         (colour << 4) | reading.shape,
@@ -1158,6 +1435,8 @@ fn symbols_to_bytes(symbols: &[u8], bits: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    /// The alphabets the test tiles are written in. Only Dense64 remains.
+    const MODES: [AlphabetMode; 1] = [AlphabetMode::Dense64];
     use super::*;
 
     const SMALL: Geometry = Geometry {
@@ -1275,17 +1554,63 @@ mod tests {
     }
 
     #[test]
-    fn dense_plus_tile_round_trips_and_the_decoder_finds_its_mode() {
-        let capacity = payload_capacity(AlphabetMode::DensePlus128, SMALL).unwrap();
-        let data = payload(capacity);
-        let image = encode_tile(&data, AlphabetMode::DensePlus128, SMALL).unwrap();
-        assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    fn no_palette_colour_is_a_blend_of_two_others() {
+        // A blend sits near the midpoint of two other colours. Each colour must
+        // stay well away from every such midpoint and from every other colour.
+        assert_eq!(PALETTE.len(), 4);
+        let distance =
+            |a: [f64; 3], b: [f64; 3]| (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>().sqrt();
+        let as_f64 = |c: [u8; 3]| c.map(f64::from);
+        for (i, &colour) in PALETTE.iter().enumerate() {
+            let c = as_f64(colour);
+            for (j, &a) in PALETTE.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                assert!(
+                    distance(c, as_f64(a)) >= 150.0,
+                    "{colour:?} is too close to {a:?}"
+                );
+                for (k, &b) in PALETTE.iter().enumerate() {
+                    if k == i || k == j {
+                        continue;
+                    }
+                    let midpoint = [0, 1, 2].map(|ch| (f64::from(a[ch]) + f64::from(b[ch])) / 2.0);
+                    assert!(
+                        distance(c, midpoint) >= 60.0,
+                        "{colour:?} is a blend of {a:?} and {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_in_the_retired_dense_plus_mode_is_refused() {
+        let mut header = Vec::new();
+        header.extend_from_slice(&MAGIC_PREFIX);
+        header.push(VERSION_2);
+        header.push(MODE_RETIRED_DENSE_PLUS_128);
+        header.push(32);
+        header.extend_from_slice(&0u32.to_le_bytes());
+        header.extend_from_slice(&hash::sha256(&[]));
+        let body = interleave(&vec![rs::encode(&[0u8; 223], 32); 4]);
+        let image = render(
+            &rs::encode(&header, HEADER_PARITY),
+            &body,
+            AlphabetMode::Dense64,
+            SMALL,
+            &SHAPES,
+        )
+        .unwrap();
+        let error = decode_tile(&image, SMALL).unwrap_err();
+        assert!(error.contains("retired"), "{error}");
     }
 
     #[test]
     fn version_2_round_trips_at_several_check_byte_counts() {
         for parity in [2usize, 32, 96, 200, 254] {
-            for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+            for mode in MODES {
                 let capacity = body_blocks(mode, SMALL).unwrap() * (BLOCK_BYTES - parity);
                 let data = payload(capacity);
                 let image = encode_tile_with_parity(&data, mode, SMALL, parity).unwrap();
@@ -1310,7 +1635,7 @@ mod tests {
 
     #[test]
     fn version_1_tiles_still_decode() {
-        for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+        for mode in MODES {
             let data = payload(200);
             let image = encode_version_1(&data, mode, SMALL);
             assert_eq!(decode_tile(&image, SMALL).unwrap(), data, "{mode:?}");
@@ -1342,7 +1667,7 @@ mod tests {
     #[test]
     fn decoding_survives_gain_loss_and_noise() {
         let data = payload(200);
-        let mut image = encode_tile(&data, AlphabetMode::DensePlus128, SMALL).unwrap();
+        let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
         let mut state = 0x9E37_79B9u32;
         for pixel in image.pixels_mut() {
             for channel in pixel.0.iter_mut() {
@@ -1353,12 +1678,6 @@ mod tests {
             }
         }
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
-    }
-
-    #[test]
-    fn readable52_is_refused_until_glyphs_exist() {
-        let error = encode_tile(b"x", AlphabetMode::Readable52, SMALL).unwrap_err();
-        assert!(error.contains("Readable52"));
     }
 
     #[test]
@@ -1404,6 +1723,51 @@ mod tests {
         draw_glyph(image, x0, y0, 0x3F, SMALL.cell_px);
     }
 
+    /// A reader that returns the true symbol of every cell, looked up by the
+    /// cell's exact patch. Patches of different symbols differ, so the lookup is exact.
+    fn oracle_for(image: &RgbImage, geometry: Geometry) -> std::collections::HashMap<Vec<u32>, u8> {
+        let cells: Vec<usize> = data_cells(geometry).collect();
+        let (truth, _) = read_symbols_deterministic(image, geometry);
+        let mut known = std::collections::HashMap::new();
+        let mut patch = [0f32; PATCH_LEN];
+        for (&cell, &symbol) in cells.iter().zip(&truth) {
+            cell_patch(image, cell, geometry, &mut patch);
+            known.insert(patch.iter().map(|v| v.to_bits()).collect(), symbol);
+        }
+        known
+    }
+
+    #[test]
+    fn classified_read_with_the_true_symbols_decodes_the_tile() {
+        let data = payload(1000);
+        let image = encode_tile(&data, AlphabetMode::Dense64, Geometry::DEFAULT).unwrap();
+        let known = oracle_for(&image, Geometry::DEFAULT);
+        let oracle = |patch: &[f32]| {
+            let key: Vec<u32> = patch.iter().map(|v| v.to_bits()).collect();
+            known.get(&key).map(|&symbol| (symbol, 1.0))
+        };
+        assert_eq!(
+            decode_tile_classified(&image, Geometry::DEFAULT, &oracle).unwrap(),
+            data
+        );
+    }
+
+    #[test]
+    fn classified_read_fails_when_the_reader_refuses_a_cell() {
+        let data = payload(1000);
+        let image = encode_tile(&data, AlphabetMode::Dense64, Geometry::DEFAULT).unwrap();
+        let refuse = |_: &[f32]| -> Option<(u8, f64)> { None };
+        assert!(decode_tile_classified(&image, Geometry::DEFAULT, &refuse).is_err());
+    }
+
+    #[test]
+    fn classified_read_refuses_a_blank_image_without_reading_the_body() {
+        let blank = RgbImage::from_pixel(1024, 1024, Rgb([255, 255, 255]));
+        let constant = |_: &[f32]| Some((0u8, 1.0f64));
+        let error = decode_tile_classified(&blank, Geometry::DEFAULT, &constant).unwrap_err();
+        assert_eq!(error, "not a CGG tile");
+    }
+
     #[test]
     fn every_symbol_reads_back_as_itself() {
         let geometry = Geometry {
@@ -1414,23 +1778,24 @@ mod tests {
         let templates = shape_templates(12, &SHAPES);
         // One cell cannot calibrate the colours, so the palette's own centres apply.
         let centres = calibrate(&[]);
-        for symbol in 0..=127u8 {
+        for symbol in 0..=63u8 {
             let mut image = RgbImage::from_pixel(12, 12, Rgb([255, 255, 255]));
             draw_glyph(&mut image, 0, 0, symbol, 12);
-            let reading = read_cell(&image, 0, geometry, &templates);
+            let peak = cell_peak(&image, 0, geometry);
+            let reading = read_cell(&image, 0, geometry, &templates, peak, INK_THRESHOLD);
             assert_eq!(read_symbol(reading, &centres).0, symbol, "symbol {symbol}");
         }
     }
 
     #[test]
     fn glyph_sheet_has_one_cell_per_shape_and_colour() {
-        assert_eq!(glyph_sheet(12).dimensions(), (8 * 14 + 2, 16 * 14 + 2));
+        assert_eq!(glyph_sheet(12).dimensions(), (4 * 14 + 2, 16 * 14 + 2));
         assert!(glyph_sheet_png(2).is_err());
     }
 
     #[test]
     fn png_round_trips_in_both_modes_and_rejects_non_images() {
-        for mode in [AlphabetMode::Dense64, AlphabetMode::DensePlus128] {
+        for mode in MODES {
             let data = payload(500);
             let png = encode_png(&data, mode).unwrap();
             assert_eq!(decode_png(&png).unwrap(), data, "{mode:?}");

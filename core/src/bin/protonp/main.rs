@@ -1,5 +1,5 @@
 use clap::Parser;
-use protonp_core::cli::{Cli, Command};
+use photonp_core::cli::{Cli, Command};
 
 mod commands;
 
@@ -15,6 +15,7 @@ fn main() {
         Command::DecodeQr(args) => commands::decode_qr::run(args),
         Command::EncodeTile(args) => commands::encode_tile::run(args),
         Command::DecodeTile(args) => commands::decode_tile::run(args),
+        Command::DecodePhoto(args) => commands::decode_photo::run(args),
         Command::GlyphSheet(args) => commands::glyph_sheet::run(args),
         Command::EncodeTiles(args) => commands::encode_tiles::run(args),
         Command::DecodeTiles(args) => commands::decode_tiles::run(args),

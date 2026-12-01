@@ -1,4 +1,4 @@
-//! JNI exports for `com.protonp.ot.codec.CodecBridgeImpl`.
+//! JNI exports for `com.photonp.ot.codec.CodecBridgeImpl`.
 //!
 //! Session methods, version and diagnostics are implemented on top of
 //! [`crate::session`]. Methods for features the core does not have yet
@@ -11,13 +11,19 @@
 //! thread-safe; the Kotlin side serialises access.
 
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jni::objects::{JByteArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobject, jstring};
+use jni::sys::{
+    jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jlongArray, jobject, jstring,
+};
 use jni::JNIEnv;
 
+use super::zoi::handle_ref;
+use crate::cgg::Geometry;
 use crate::codec::packet::HEADER_LEN;
 use crate::codec::{AlphabetMode, SessionConfig};
+use crate::ml::classifier::SymbolClassifier;
 use crate::scan;
 use crate::session::{DecoderSession, EncoderSession, Session};
 
@@ -52,8 +58,6 @@ fn to_jni_error(error: jni::errors::Error) -> String {
 fn alphabet_from_name(name: &str) -> Result<AlphabetMode, String> {
     match name {
         "DENSE_64" => Ok(AlphabetMode::Dense64),
-        "DENSE_PLUS_128" => Ok(AlphabetMode::DensePlus128),
-        "READABLE_52" => Ok(AlphabetMode::Readable52),
         other => Err(format!("unknown alphabet mode {other}")),
     }
 }
@@ -73,7 +77,7 @@ fn read_config(env: &mut JNIEnv, config: &JObject) -> Result<SessionConfig, Stri
         .call_method(
             config,
             "getAlphabetMode",
-            "()Lcom/protonp/ot/codec/AlphabetMode;",
+            "()Lcom/photonp/ot/codec/AlphabetMode;",
             &[],
         )
         .and_then(|v| v.l())
@@ -91,13 +95,13 @@ fn read_config(env: &mut JNIEnv, config: &JObject) -> Result<SessionConfig, Stri
         env,
         config,
         "getOuterCodeMode",
-        "()Lcom/protonp/ot/codec/OuterCodeMode;",
+        "()Lcom/photonp/ot/codec/OuterCodeMode;",
     )?;
     let inner = enum_name(
         env,
         config,
         "getInnerCodeMode",
-        "()Lcom/protonp/ot/codec/InnerCodeMode;",
+        "()Lcom/photonp/ot/codec/InnerCodeMode;",
     )?;
     check_supported_codes(&outer, &inner)?;
 
@@ -162,7 +166,7 @@ fn encoded_tile<'local>(
         .byte_array_from_slice(&packet[HEADER_LEN..])
         .map_err(to_jni_error)?;
     let class = env
-        .find_class("com/protonp/ot/codec/EncodedTileBytes")
+        .find_class("com/photonp/ot/codec/EncodedTileBytes")
         .map_err(to_jni_error)?;
     let no_face = JObject::null();
     env.new_object(
@@ -180,7 +184,7 @@ fn encoded_tile<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_nativeVersion(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_nativeVersion(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jstring {
@@ -194,7 +198,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_nativeVersion(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_createEncoder(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_createEncoder(
     mut env: JNIEnv,
     _this: JObject,
     config: JObject,
@@ -210,7 +214,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_createEncoder(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_releaseEncoder(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_releaseEncoder(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -219,7 +223,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_releaseEncoder(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_createDecoder(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_createDecoder(
     mut env: JNIEnv,
     _this: JObject,
     config: JObject,
@@ -235,7 +239,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_createDecoder(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_releaseDecoder(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_releaseDecoder(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -252,7 +256,7 @@ fn release(handle: jlong) {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_beginEncoding(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_beginEncoding(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -286,7 +290,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_beginEncoding(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_nextEncodedTile(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_nextEncodedTile(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -310,7 +314,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_nextEncodedTile
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_isEncodingComplete(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_isEncodingComplete(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -323,7 +327,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_isEncodingCompl
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_ingestPacket(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_ingestPacket(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -356,59 +360,133 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_ingestPacket(
 /// carries, or null when the photo holds no readable tile. A photo without a
 /// tile is the usual case for a frame, so it is not an exception.
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_decodePhotoTile(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_decodePhotoTile(
     mut env: JNIEnv,
     _this: JObject,
     rgba: JByteArray,
     width: jint,
     height: jint,
 ) -> jbyteArray {
-    let pixels = match read_bytes(&mut env, &rgba) {
+    let Some(photo) = rgba_photo(&mut env, &rgba, width, height) else {
+        return ptr::null_mut();
+    };
+    match scan::decode_photo(&photo) {
+        Ok(packet) => packet_to_java(&mut env, &packet),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Builds the photo from an RGBA array of `width` × `height` pixels. Throws and
+/// returns `None` when the sizes do not match.
+fn rgba_photo(
+    env: &mut JNIEnv,
+    rgba: &JByteArray,
+    width: jint,
+    height: jint,
+) -> Option<image::RgbImage> {
+    let pixels = match read_bytes(env, rgba) {
         Ok(pixels) => pixels,
         Err(message) => {
-            throw(&mut env, ILLEGAL_ARGUMENT, &message);
-            return ptr::null_mut();
+            throw(env, ILLEGAL_ARGUMENT, &message);
+            return None;
         }
     };
     let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
-        throw(
-            &mut env,
-            ILLEGAL_ARGUMENT,
-            "photo size must not be negative",
-        );
-        return ptr::null_mut();
+        throw(env, ILLEGAL_ARGUMENT, "photo size must not be negative");
+        return None;
     };
     let expected = width as usize * height as usize * 4;
     if pixels.len() != expected {
         throw(
-            &mut env,
+            env,
             ILLEGAL_ARGUMENT,
             &format!(
                 "photo is {} bytes; {width}×{height} RGBA needs {expected}",
                 pixels.len()
             ),
         );
-        return ptr::null_mut();
+        return None;
     }
-
-    let photo = image::RgbImage::from_fn(width, height, |x, y| {
+    Some(image::RgbImage::from_fn(width, height, |x, y| {
         let i = (y as usize * width as usize + x as usize) * 4;
         image::Rgb([pixels[i], pixels[i + 1], pixels[i + 2]])
-    });
-    match scan::decode_photo(&photo) {
-        Ok(packet) => match env.byte_array_from_slice(&packet) {
-            Ok(array) => array.into_raw(),
-            Err(error) => {
-                throw(&mut env, ILLEGAL_STATE, &error.to_string());
-                ptr::null_mut()
-            }
-        },
-        Err(_) => ptr::null_mut(),
+    }))
+}
+
+/// Copies a packet into a new Java byte array.
+fn packet_to_java(env: &mut JNIEnv, packet: &[u8]) -> jbyteArray {
+    match env.byte_array_from_slice(packet) {
+        Ok(array) => array.into_raw(),
+        Err(error) => {
+            throw(env, ILLEGAL_STATE, &error.to_string());
+            ptr::null_mut()
+        }
     }
 }
 
+/// Photos read since the process started, by reader: `[classifier, deterministic, unread]`.
+static PHOTO_READS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Reads the tile in an RGBA photo with the M5 classifier first, and with the
+/// deterministic reader when the classifier does not read it. `classifier_handle` is
+/// the M5 handle, or 0 when M5 is not loaded, in which case only the deterministic
+/// reader runs. Returns the packet, or null when no tile is read.
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_takeReconstructedFile(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_decodePhotoTileMl(
+    mut env: JNIEnv,
+    _this: JObject,
+    classifier_handle: jlong,
+    rgba: JByteArray,
+    width: jint,
+    height: jint,
+) -> jbyteArray {
+    let Some(photo) = rgba_photo(&mut env, &rgba, width, height) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: the handle is 0 or a live M5 handle. The Kotlin side holds the
+    // classifier's lock for the whole call, so it is not released during the read.
+    let classifier = unsafe { handle_ref::<SymbolClassifier>(classifier_handle) };
+    match scan::decode_photo_primary(&photo, Geometry::DEFAULT, classifier) {
+        Ok((packet, reader)) => {
+            let slot = match reader {
+                scan::Reader::Classifier => 0,
+                scan::Reader::Deterministic => 1,
+            };
+            PHOTO_READS[slot].fetch_add(1, Ordering::Relaxed);
+            packet_to_java(&mut env, &packet)
+        }
+        Err(_) => {
+            PHOTO_READS[2].fetch_add(1, Ordering::Relaxed);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Photos read since the process started: `[classifier, deterministic, unread]`.
+#[no_mangle]
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_photoDecodeCounters(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jlongArray {
+    let counts: [jlong; 3] =
+        std::array::from_fn(|i| PHOTO_READS[i].load(Ordering::Relaxed) as jlong);
+    let Ok(array) = env.new_long_array(3) else {
+        throw(
+            &mut env,
+            ILLEGAL_STATE,
+            "cannot allocate the photo counters",
+        );
+        return ptr::null_mut();
+    };
+    if env.set_long_array_region(&array, 0, &counts).is_err() {
+        throw(&mut env, ILLEGAL_STATE, "cannot fill the photo counters");
+        return ptr::null_mut();
+    }
+    array.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_takeReconstructedFile(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -435,7 +513,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_takeReconstruct
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_packetsCollected(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_packetsCollected(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -448,7 +526,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_packetsCollecte
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_packetsRequired(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_packetsRequired(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -461,7 +539,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_packetsRequired
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_lastErrorCode(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_lastErrorCode(
     _env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -473,7 +551,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_lastErrorCode(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_lastErrorMessage(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_lastErrorMessage(
     mut env: JNIEnv,
     _this: JObject,
     handle: jlong,
@@ -494,7 +572,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_lastErrorMessag
 // ---- Declared by the Kotlin bridge but not provided by this core build ----
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_encodeSymbols(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_encodeSymbols(
     mut env: JNIEnv,
     _this: JObject,
     _handle: jlong,
@@ -505,7 +583,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_encodeSymbols(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_decodeSymbols(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_decodeSymbols(
     mut env: JNIEnv,
     _this: JObject,
     _handle: jlong,
@@ -516,7 +594,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_decodeSymbols(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_raptorQParams(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_raptorQParams(
     mut env: JNIEnv,
     _this: JObject,
     _payload_bytes: jlong,
@@ -527,7 +605,7 @@ pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_raptorQParams(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_protonp_ot_codec_CodecBridgeImpl_reconfigurePolicy(
+pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_reconfigurePolicy(
     mut env: JNIEnv,
     _this: JObject,
     _handle: jlong,
@@ -554,14 +632,14 @@ mod tests {
             alphabet_from_name("DENSE_64"),
             Ok(AlphabetMode::Dense64)
         ));
-        assert!(matches!(
-            alphabet_from_name("DENSE_PLUS_128"),
-            Ok(AlphabetMode::DensePlus128)
-        ));
-        assert!(matches!(
-            alphabet_from_name("READABLE_52"),
-            Ok(AlphabetMode::Readable52)
-        ));
+        assert!(
+            alphabet_from_name("DENSE_PLUS_128").is_err(),
+            "retired alphabet"
+        );
+        assert!(
+            alphabet_from_name("READABLE_52").is_err(),
+            "not implemented"
+        );
         assert!(alphabet_from_name("HYPER_1024").is_err());
     }
 }

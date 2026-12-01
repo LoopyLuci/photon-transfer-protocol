@@ -8,6 +8,6 @@
 
 #[test]
 fn core_codec_works_on_device() {
-    assert!(!protonp_core::VERSION.is_empty());
-    assert!(protonp_core::self_test());
+    assert!(!photonp_core::VERSION.is_empty());
+    assert!(photonp_core::self_test());
 }

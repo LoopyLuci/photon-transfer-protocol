@@ -7,12 +7,13 @@
       is correct during the first frame and so the splash screen has a
       post-theme to hand off to.
     -->
-    <style name="Theme.Protonp" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/protonp_background</item>
-        <item name="android:statusBarColor">@color/protonp_background</item>
-        <item name="android:navigationBarColor">@color/protonp_background</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+    <style name="Theme.Photonp" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/photonp_background</item>
+        <item name="android:statusBarColor">@color/photonp_background</item>
+        <item name="android:navigationBarColor">@color/photonp_background</item>
+        <!-- The light-bar attributes need API 23 and 27; older devices ignore them. -->
+        <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="p">
             shortEdges
@@ -22,13 +23,13 @@
     <!--
       Splash screen theme. Must be set as the theme of the launching
       activity in the manifest. It applies the SplashScreen library's
-      icon and background, then hands off to Theme.Protonp via
+      icon and background, then hands off to Theme.Photonp via
       postSplashScreenTheme.
     -->
-    <style name="Theme.Protonp.Starting" parent="Theme.SplashScreen">
+    <style name="Theme.Photonp.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_screen</item>
-        <item name="postSplashScreenTheme">@style/Theme.Protonp</item>
+        <item name="postSplashScreenTheme">@style/Theme.Photonp</item>
     </style>
 
 </resources>

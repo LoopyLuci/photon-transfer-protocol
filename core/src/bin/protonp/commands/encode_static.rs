@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use protonp_core::cli::EncodeStaticArgs;
+use photonp_core::cli::EncodeStaticArgs;
 
 use super::{encode_input, manifest_for, session_config, write_manifest, write_packet};
 

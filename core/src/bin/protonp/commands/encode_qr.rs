@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 
-use protonp_core::cli::EncodeQrArgs;
-use protonp_core::qr;
+use photonp_core::cli::EncodeQrArgs;
+use photonp_core::qr;
 
 /// Writes a small file into one PNG holding a QR code.
 pub fn run(args: EncodeQrArgs) -> Result<()> {

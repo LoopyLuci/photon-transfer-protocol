@@ -1,0 +1,7 @@
+# One compiler for every build of this crate: the local CI, the GitHub workflow and
+# developers. 1.88.0 is the minimum that image 0.25.10 needs. The rust-version in
+# Cargo.toml (1.75) is older than that and is wrong; it should be raised to 1.88.
+[toolchain]
+channel = "1.88.0"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-linux-android", "armv7-linux-androideabi"]

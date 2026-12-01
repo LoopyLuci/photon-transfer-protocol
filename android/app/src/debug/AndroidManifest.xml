@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug-only manifest. Instrumented tests launch HiltTestActivity, which lives
+  in androidTest and is not part of the app APK. Declaring it here, in the
+  debug variant, follows the same pattern as ui-test-manifest, which declares
+  ComponentActivity for Compose tests. Release builds never see this file.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <activity
+            android:name="com.photonp.ot.HiltTestActivity"
+            android:exported="false"
+            tools:ignore="MissingClass" />
+    </application>
+
+</manifest>

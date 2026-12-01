@@ -63,7 +63,7 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <!-- APK installer: only needed if PROTONP ever offers an in-app
+    <!-- APK installer: only needed if PHOTONP ever offers an in-app
          install path. The current delivery path uses ACTION_VIEW with a
          content URI, which delegates to the system installer and does
          not require this permission. Declared for forward compatibility
@@ -81,7 +81,7 @@
     <!-- Application                                                    -->
     <!-- ============================================================ -->
     <application
-        android:name=".ProtonpApplication"
+        android:name=".PhotonpApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -90,7 +90,7 @@
         android:largeHeap="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Protonp"
+        android:theme="@style/Theme.Photonp"
         android:usesCleartextTraffic="false"
         android:extractNativeLibs="true"
         tools:targetApi="35">
@@ -103,7 +103,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density|fontScale"
-            android:theme="@style/Theme.Protonp.Starting">
+            android:theme="@style/Theme.Photonp.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -140,7 +140,7 @@
         <!-- Diagnostics                                              -->
         <!-- ======================================================== -->
         <meta-data
-            android:name="com.protonp.ot.NATIVE_CORE_VERSION"
+            android:name="com.photonp.ot.NATIVE_CORE_VERSION"
             android:value="0.1.0" />
 
     </application>

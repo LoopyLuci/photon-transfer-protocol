@@ -17,6 +17,6 @@
 
     <!-- Model cache materialised from assets -->
     <cache-path
-        name="protonp_models"
-        path="protonp_models/" />
+        name="photonp_models"
+        path="photonp_models/" />
 </paths>

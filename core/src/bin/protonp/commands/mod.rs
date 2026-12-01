@@ -4,11 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
-use protonp_core::codec::transform::EncryptionKey;
-use protonp_core::codec::{AlphabetMode, Encoder, SessionConfig};
+use photonp_core::codec::transform::EncryptionKey;
+use photonp_core::codec::{AlphabetMode, Encoder, SessionConfig};
 use serde::Serialize;
 
 pub mod decode;
+pub mod decode_photo;
 pub mod decode_qr;
 pub mod decode_tile;
 pub mod decode_tiles;
@@ -107,7 +108,7 @@ pub fn manifest_for(input: &Path, data: &[u8], config: &SessionConfig, packets: 
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
         size_bytes: data.len() as u64,
-        sha256: protonp_core::hash::sha256_hex(data),
+        sha256: photonp_core::hash::sha256_hex(data),
         symbol_bytes: config.symbol_bytes,
         overhead: config.target_overhead,
         alphabet: config.alphabet_mode,

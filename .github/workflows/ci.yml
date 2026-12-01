@@ -3,6 +3,12 @@ name: Photon Transfer Protocol CI
 # Every job runs on a self-hosted runner. Linux jobs use [self-hosted, Linux, X64].
 # Runners are throwaway sandboxes, started per job.
 #
+# Android SDK: setup-android is given explicit packages. Its default list
+# includes the legacy 'tools' package, which cmdline-tools 16 cannot install,
+# so the default fails with "Failed to find package 'tools'". Jobs that need an
+# emulator are gated on the repository variable RUN_EMULATOR_TESTS, because the
+# sandbox has no KVM and cannot run an emulator.
+#
 # This repository is public, so self-hosted jobs must never run code from a fork.
 # Each job carries the same guard: it runs for pushes, and for pull requests
 # opened from this repository, but is skipped for pull requests from forks.
@@ -33,6 +39,9 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -70,9 +79,10 @@ jobs:
         working-directory: core
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      # The app has three flavours, so lintDebug is ambiguous; lint each debug flavour.
       - name: Kotlin lint
         working-directory: android
-        run: ./gradlew :app:lintDebug
+        run: ./gradlew :app:lintApi22Debug :app:lintApi24Debug :app:lintApi30Debug
 
       - name: Check for TODO/FIXME
         run: |
@@ -107,6 +117,9 @@ jobs:
       - name: Host tests
         working-directory: core
         run: cargo test --all-features
+      - name: Photo scan matrix (release)
+        working-directory: core
+        run: cargo test --release --lib scan::tests
       - name: CLI integration tests
         working-directory: core
         run: cargo test --test cli
@@ -124,8 +137,11 @@ jobs:
           java-version: 17
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
       - uses: dtolnay/rust-toolchain@stable
-      # The JVM round-trip tests load libprotonp_core from core/target/release
+      # The JVM round-trip tests load libphotonp_core from core/target/release
       # and are skipped when it is missing, so build it first.
       - name: Build the host native core
         working-directory: core
@@ -142,7 +158,7 @@ jobs:
           restore-keys: ${{ runner.os }}-gradle-
       - name: Unit tests
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew :app:testApi22DebugUnitTest :app:testApi24DebugUnitTest :app:testApi30DebugUnitTest
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
@@ -164,6 +180,9 @@ jobs:
           distribution: 'temurin'
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         with:
@@ -172,11 +191,28 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
+      # Installs the NDK named in android/app/build.gradle.kts and points cargo-ndk at it.
+      - name: Install the Android NDK
+        run: |
+          set -euo pipefail
+          NDK_VERSION="$(sed -n 's/.*ndkVersion = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts)"
+          test -n "$NDK_VERSION"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      # core/rust-toolchain.toml pins 1.88.0, which rustup installs on first use. The
+      # targets are added here, once that toolchain is active in core/.
+      - name: Add the Android targets to the pinned Rust toolchain
+        working-directory: core
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android armv7-linux-androideabi
       - name: Install cargo-ndk
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
-      # The per-ABI APKs ship libprotonp_core.so from src/main/jniLibs, which is
+      # The per-ABI APKs ship libphotonp_core.so from src/main/jniLibs, which is
       # not committed (see .gitignore), so build it for both ABIs here.
       - name: Build the native core for each ABI
         working-directory: core
@@ -200,11 +236,13 @@ jobs:
           name: photon-debug-apks
           path: android/app/build/outputs/apk/*/debug/*.apk
 
+  # Needs KVM for the emulator, which the sandbox does not have. Runs only once
+  # the repository variable RUN_EMULATOR_TESTS is set to 'true'.
   android-instrumented:
     name: Instrumented Tests (Emulator)
     runs-on: [self-hosted, Linux, X64]
     needs: android-build
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: vars.RUN_EMULATOR_TESTS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -213,6 +251,9 @@ jobs:
           java-version: 17
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         with:
@@ -243,11 +284,12 @@ jobs:
           working-directory: android
           script: ./gradlew :app:connectedDebugAndroidTest
 
+  # Runs on an emulator, so it is gated like android-instrumented above.
   rust-on-device:
     name: Rust On-Device Tests
     runs-on: [self-hosted, Linux, X64]
     needs: rust-core
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: vars.RUN_EMULATOR_TESTS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -255,6 +297,9 @@ jobs:
           targets: aarch64-linux-android
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
       - name: Setup Android NDK
         uses: nttld/setup-ndk@v1
         with:

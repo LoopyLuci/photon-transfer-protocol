@@ -5,13 +5,13 @@
     android:viewportHeight="108">
 
     <!--
-      PROTONP mark: a triangular protonp outline with an internal scan-line
+      PHOTONP mark: a triangular photonp outline with an internal scan-line
       motif. The 108×108 viewport is the adaptive-icon safe area; the
       visible mark is kept inside the central 72×72 region so the
       launcher's circular or squircle mask never clips it.
     -->
 
-    <!-- Protonp body -->
+    <!-- Photonp body -->
     <path
         android:fillColor="#3DD9C0"
         android:pathData="M54,24 L78,66 L30,66 Z" />

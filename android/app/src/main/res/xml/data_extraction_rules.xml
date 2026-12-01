@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="protonp_preferences.preferences_pb" />
+        <exclude domain="sharedpref" path="photonp_preferences.preferences_pb" />
         <exclude domain="file" path="received/" />
     </cloud-backup>
     <device-transfer>

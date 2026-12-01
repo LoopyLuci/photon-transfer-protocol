@@ -1,20 +1,20 @@
-# protonp_core
+# photonp_core
 # Optical transport codec core for Photon Transfer Protocol.
 # Built as an rlib for the `protonp` CLI and tests, and as a cdylib for the
-# Android JNI bridge (`libprotonp_core.so`).
+# Android JNI bridge (`libphotonp_core.so`).
 
 [package]
-name = "protonp_core"
+name = "photonp_core"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 description = "Photon Transfer Protocol optical transfer codec core"
 license = "Apache-2.0"
 repository = "https://github.com/LoopyLuci/photon-transfer-protocol"
 homepage = "https://github.com/LoopyLuci/photon-transfer-protocol"
 
 [lib]
-name = "protonp_core"
+name = "photonp_core"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
