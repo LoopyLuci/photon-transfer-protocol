@@ -191,6 +191,23 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
+      # Installs the NDK named in android/app/build.gradle.kts and points cargo-ndk at it.
+      - name: Install the Android NDK
+        run: |
+          set -euo pipefail
+          NDK_VERSION="$(sed -n 's/.*ndkVersion = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts)"
+          test -n "$NDK_VERSION"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      # core/rust-toolchain.toml pins 1.88.0, which rustup installs on first use. The
+      # targets are added here, once that toolchain is active in core/.
+      - name: Add the Android targets to the pinned Rust toolchain
+        working-directory: core
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android armv7-linux-androideabi
       - name: Install cargo-ndk
         uses: taiki-e/install-action@v2
         with:
