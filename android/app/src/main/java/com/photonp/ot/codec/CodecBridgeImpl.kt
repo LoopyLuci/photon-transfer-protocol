@@ -62,6 +62,8 @@ class CodecBridgeImpl @Inject constructor(
         rgba: ByteArray,
         width: Int,
         height: Int,
+        classifierBudgetMs: Long,
+        searchBudgetMs: Long,
     ): ByteArray?
     override external fun photoDecodeCounters(): LongArray
     override external fun takeReconstructedFile(handle: Long): ByteArray?

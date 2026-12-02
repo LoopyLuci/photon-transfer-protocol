@@ -57,14 +57,17 @@ interface CodecBridge {
      * deterministic reader when the classifier does not read it. Every result is
      * checked by SHA-256 before it is returned. [classifierHandle] comes from
      * [com.photonp.ot.ml.MlBridge.withSymbolClassifier]; it is 0 when M5 is not
-     * loaded, and then only the deterministic reader runs. Returns the packet, or
-     * null when no tile is read.
+     * loaded, and then only the deterministic reader runs. The two budgets are the
+     * time the classifier and the whole search may take, in milliseconds; a negative
+     * value keeps the core's default. Returns the packet, or null when no tile is read.
      */
     fun decodePhotoTileMl(
         classifierHandle: Long,
         rgba: ByteArray,
         width: Int,
         height: Int,
+        classifierBudgetMs: Long,
+        searchBudgetMs: Long,
     ): ByteArray?
 
     /** Photos read since the process started: `[classifier, deterministic, unread]`. */

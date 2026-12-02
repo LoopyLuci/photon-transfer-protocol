@@ -35,17 +35,20 @@ class DebugFrameStore @Inject constructor(
     }
 
     /**
-     * Saves [frame] as `read-<capturedAtEpochMs>-ok.png` or `-miss.png`, up to
-     * [MAX_FRAMES] per run. Misses are kept too, so a frame the phone did not read
-     * can be checked on a PC. A failed write is logged and otherwise ignored; saving
+     * Logs each analysed frame's outcome and how long the read took, and saves [frame]
+     * as `read-<capturedAtEpochMs>-<ok|miss>-<elapsedMs>ms.png`, up to [MAX_FRAMES] per
+     * run. Misses are kept too, so a frame the phone did not read can be checked on a
+     * PC. Debug builds only. A failed write is logged and otherwise ignored; saving
      * never affects the read.
      */
-    fun saveReadFrame(frame: Bitmap, capturedAtEpochMs: Long, read: Boolean) {
-        if (!BuildConfig.DEBUG || saved >= MAX_FRAMES) return
+    fun saveReadFrame(frame: Bitmap, capturedAtEpochMs: Long, read: Boolean, elapsedMs: Long) {
+        if (!BuildConfig.DEBUG) return
+        val outcome = if (read) "ok" else "miss"
+        logger.i(TAG, "Frame $outcome after $elapsedMs ms")
+        if (saved >= MAX_FRAMES) return
         try {
             directory.mkdirs()
-            val outcome = if (read) "ok" else "miss"
-            val file = File(directory, "read-$capturedAtEpochMs-$outcome.png")
+            val file = File(directory, "read-$capturedAtEpochMs-$outcome-${elapsedMs}ms.png")
             file.outputStream().use { out -> frame.compress(Bitmap.CompressFormat.PNG, 100, out) }
             saved++
         } catch (error: IOException) {
