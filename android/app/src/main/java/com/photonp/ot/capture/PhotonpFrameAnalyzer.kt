@@ -48,6 +48,7 @@ class PhotonpFrameAnalyzer @Inject constructor(
     private val logger: PhotonpLogger,
     private val lastRead: LastReadStore,
     private val debugFrames: DebugFrameStore,
+    private val photoBudget: PhotoReadBudget,
 ) : FrameAnalyzer {
 
     private val decoderSemaphore = Semaphore(PhotonpConstants.MAX_CONCURRENT_DECODERS)
@@ -145,7 +146,14 @@ class PhotonpFrameAnalyzer @Inject constructor(
         bitmap.copyPixelsToBuffer(ByteBuffer.wrap(rgbaScratch))
         val startedNanos = System.nanoTime()
         val packet = mlBridge.withSymbolClassifier { handle ->
-            codec.decodePhotoTileMl(handle, rgbaScratch, bitmap.width, bitmap.height)
+            codec.decodePhotoTileMl(
+                handle,
+                rgbaScratch,
+                bitmap.width,
+                bitmap.height,
+                photoBudget.classifierMs,
+                photoBudget.searchMs,
+            )
         }
         val elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000
         logCountersIfDue(elapsedMs)
@@ -165,7 +173,12 @@ class PhotonpFrameAnalyzer @Inject constructor(
             occlusionEstimate = 0f,
         )
         // Debug builds keep each frame that was read or missed, so it can be checked on a PC.
-        debugFrames.saveReadFrame(bitmap, System.currentTimeMillis(), read = decoded != null)
+        debugFrames.saveReadFrame(
+            bitmap,
+            System.currentTimeMillis(),
+            read = decoded != null,
+            elapsedMs = elapsedMs,
+        )
         decoded?.let {
             lastRead.markRead(it.capturedAtEpochMs)
             tileSink?.onTileDecoded(it)

@@ -22,6 +22,24 @@ const SEARCH_BUDGET: Duration = Duration::from_millis(3000);
 /// the budget.
 const CLASSIFIER_BUDGET: Duration = Duration::from_millis(2000);
 
+/// The time a photo read may take. [`PhotoBudget::DEFAULT`] is the app's budget; other
+/// values let a caller measure how long a read needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhotoBudget {
+    /// Longest the classifier may read before the deterministic reader takes over.
+    pub classifier: Duration,
+    /// Longest the whole read may take, counted from its start.
+    pub search: Duration,
+}
+
+impl PhotoBudget {
+    /// The app's budgets: 2 s for the classifier, 3 s for the whole search.
+    pub const DEFAULT: PhotoBudget = PhotoBudget {
+        classifier: CLASSIFIER_BUDGET,
+        search: SEARCH_BUDGET,
+    };
+}
+
 /// Smallest side, in photo pixels, of a solid dark square that is considered at all.
 const MIN_SQUARE_SIDE: usize = 8;
 
@@ -65,15 +83,25 @@ pub fn decode_photo_primary(
     geometry: Geometry,
     classifier: Option<&SymbolClassifier>,
 ) -> Result<(Vec<u8>, Reader), String> {
+    decode_photo_primary_with_budget(photo, geometry, classifier, PhotoBudget::DEFAULT)
+}
+
+/// As [`decode_photo_primary`], with the time budgets given by `budget`.
+pub fn decode_photo_primary_with_budget(
+    photo: &RgbImage,
+    geometry: Geometry,
+    classifier: Option<&SymbolClassifier>,
+    budget: PhotoBudget,
+) -> Result<(Vec<u8>, Reader), String> {
     let started = Instant::now();
     if let Some(classifier) = classifier {
         let read = |patch: &[f32]| cell_reader::read_cell(classifier, patch);
         let reader: &CellReader<'_> = &read;
-        if let Ok(data) = search(photo, geometry, Some(reader), started + CLASSIFIER_BUDGET) {
+        if let Ok(data) = search(photo, geometry, Some(reader), started + budget.classifier) {
             return Ok((data, Reader::Classifier));
         }
     }
-    search(photo, geometry, None, started + SEARCH_BUDGET).map(|data| (data, Reader::Deterministic))
+    search(photo, geometry, None, started + budget.search).map(|data| (data, Reader::Deterministic))
 }
 
 /// Runs the stages in turn, reading each with `read` (or the deterministic reader
@@ -238,6 +266,22 @@ fn decode_turn(
     sharpen: Sharpen,
     read: Option<&CellReader<'_>>,
 ) -> Option<Result<Vec<u8>, String>> {
+    let tile = resample_turn(photo, found, geometry, turn, sharpen)?;
+    Some(match read {
+        Some(read) => cgg::decode_tile_classified(&tile, geometry, read),
+        None => cgg::decode_tile(&tile, geometry),
+    })
+}
+
+/// The photo resampled into the ideal tile for one orientation, sharpened as `sharpen`
+/// asks. `None` means no homography exists for that orientation.
+fn resample_turn(
+    photo: &RgbImage,
+    found: [(f64, f64); 4],
+    geometry: Geometry,
+    turn: usize,
+    sharpen: Sharpen,
+) -> Option<RgbImage> {
     let ideal = cgg::fiducial_centres(geometry);
     let size = geometry.cols as u32 * geometry.cell_px;
     let rotated: [(f64, f64); 4] = std::array::from_fn(|i| found[(i + turn) % 4]);
@@ -248,10 +292,54 @@ fn decode_turn(
         // enough edge contrast for the shape reader on those tiles.
         tile = image::imageops::unsharpen(&tile, sigma, 0);
     }
-    Some(match read {
-        Some(read) => cgg::decode_tile_classified(&tile, geometry, read),
-        None => cgg::decode_tile(&tile, geometry),
-    })
+    Some(tile)
+}
+
+/// One stage and orientation that registers a tile in a photo: the tile the reader
+/// sees and the classifier's reading of it.
+#[derive(Debug)]
+pub struct Attempt {
+    /// Index into the stage order `decode_photo_primary` uses for this photo.
+    pub stage: usize,
+    /// Quarter-turns of the orientation.
+    pub turn: usize,
+    /// The photo resampled into the ideal tile, as the reader sees it.
+    pub tile: RgbImage,
+    /// The classifier's reading of `tile`.
+    pub result: Result<Vec<u8>, String>,
+}
+
+/// For diagnosis: every stage and orientation that registers a tile in `photo`, in the
+/// order `decode_photo_primary` tries them, each with its tile and the classifier's
+/// reading. It runs every stage, so it is slower than a read.
+pub fn registered_attempts(
+    photo: &RgbImage,
+    geometry: Geometry,
+    classifier: &SymbolClassifier,
+) -> Vec<Attempt> {
+    let read = |patch: &[f32]| cell_reader::read_cell(classifier, patch);
+    let reader: &CellReader<'_> = &read;
+    let light = assess_light(photo);
+    let mut attempts = Vec::new();
+    for (stage_index, stage) in ordered_stages(light).into_iter().enumerate() {
+        let levelled = set_levels(photo, stage.levels);
+        let Ok(found) = find_fiducials(&levelled, stage.dark_scale, stage.erode) else {
+            continue;
+        };
+        for turn in 0..4 {
+            let Some(tile) = resample_turn(&levelled, found, geometry, turn, stage.sharpen) else {
+                continue;
+            };
+            let result = cgg::decode_tile_classified(&tile, geometry, reader);
+            attempts.push(Attempt {
+                stage: stage_index,
+                turn,
+                tile,
+                result,
+            });
+        }
+    }
+    attempts
 }
 
 /// A solid dark square in the photo: its top-left pixel and its side.
@@ -1532,6 +1620,28 @@ mod tests {
         println!(
             "frontal photo, mean of {RUNS}: deterministic {deterministic_ms:.1} ms, classifier-first {classifier_ms:.1} ms"
         );
+    }
+
+    #[test]
+    fn the_default_budget_is_the_apps_budget() {
+        assert_eq!(PhotoBudget::DEFAULT.classifier, Duration::from_millis(2000));
+        assert_eq!(PhotoBudget::DEFAULT.search, Duration::from_millis(3000));
+    }
+
+    #[test]
+    fn a_zero_budget_reads_nothing_and_the_default_reads_a_clean_tile() {
+        let payload = payload();
+        let clean = tile(&payload);
+        let (bytes, reader) =
+            decode_photo_primary_with_budget(&clean, Geometry::DEFAULT, None, PhotoBudget::DEFAULT)
+                .unwrap();
+        assert_eq!(bytes, payload);
+        assert_eq!(reader, Reader::Deterministic);
+        let none = PhotoBudget {
+            classifier: Duration::ZERO,
+            search: Duration::ZERO,
+        };
+        assert!(decode_photo_primary_with_budget(&clean, Geometry::DEFAULT, None, none).is_err());
     }
 
     #[test]

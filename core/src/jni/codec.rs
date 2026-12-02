@@ -427,10 +427,25 @@ fn packet_to_java(env: &mut JNIEnv, packet: &[u8]) -> jbyteArray {
 /// Photos read since the process started, by reader: `[classifier, deterministic, unread]`.
 static PHOTO_READS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// The read budget the app passed in. A negative value means the core's default.
+fn photo_budget(classifier_ms: jlong, search_ms: jlong) -> scan::PhotoBudget {
+    let default = scan::PhotoBudget::DEFAULT;
+    let millis = |value: jlong, fallback: std::time::Duration| {
+        u64::try_from(value)
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(fallback)
+    };
+    scan::PhotoBudget {
+        classifier: millis(classifier_ms, default.classifier),
+        search: millis(search_ms, default.search),
+    }
+}
+
 /// Reads the tile in an RGBA photo with the M5 classifier first, and with the
 /// deterministic reader when the classifier does not read it. `classifier_handle` is
 /// the M5 handle, or 0 when M5 is not loaded, in which case only the deterministic
-/// reader runs. Returns the packet, or null when no tile is read.
+/// reader runs. The two budgets are in milliseconds; a negative value keeps the core's
+/// default. Returns the packet, or null when no tile is read.
 #[no_mangle]
 pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_decodePhotoTileMl(
     mut env: JNIEnv,
@@ -439,6 +454,8 @@ pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_decodePhotoTile
     rgba: JByteArray,
     width: jint,
     height: jint,
+    classifier_budget_ms: jlong,
+    search_budget_ms: jlong,
 ) -> jbyteArray {
     let Some(photo) = rgba_photo(&mut env, &rgba, width, height) else {
         return ptr::null_mut();
@@ -446,7 +463,8 @@ pub extern "system" fn Java_com_photonp_ot_codec_CodecBridgeImpl_decodePhotoTile
     // SAFETY: the handle is 0 or a live M5 handle. The Kotlin side holds the
     // classifier's lock for the whole call, so it is not released during the read.
     let classifier = unsafe { handle_ref::<SymbolClassifier>(classifier_handle) };
-    match scan::decode_photo_primary(&photo, Geometry::DEFAULT, classifier) {
+    let budget = photo_budget(classifier_budget_ms, search_budget_ms);
+    match scan::decode_photo_primary_with_budget(&photo, Geometry::DEFAULT, classifier, budget) {
         Ok((packet, reader)) => {
             let slot = match reader {
                 scan::Reader::Classifier => 0,
