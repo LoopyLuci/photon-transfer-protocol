@@ -22,6 +22,9 @@
 //! byte, so a run of adjacent bad bytes falls across several codewords, each of
 //! which sees few errors. The SHA-256 in the header still checks the payload.
 //!
+//! The cells left over after the whole codewords carry no symbol. They come first, in
+//! the top rows, where the camera reads worst, and the body starts below them.
+//!
 //! Version 1 header: magic `CGG1` (4), mode (1), payload length (4), SHA-256 (32),
 //! with 16 check bytes. Its body uses 32 check bytes per codeword, in order, with
 //! no interleaving.
@@ -99,8 +102,9 @@ const HEADER_PARITY: usize = 16;
 const BLOCK_BYTES: usize = 255;
 
 /// Body check bytes that version 3 tiles use unless the caller asks for more or
-/// fewer. PROVISIONAL: to be set from the measured symbol error rate on real
-/// tiles, which is not yet settled.
+/// fewer. 64 is final: on the device frames the worst codeword had 16 wrong bytes,
+/// against a limit of 32, and the unused cells now sit in the worst rows (see
+/// `docs/dense64-design.md`).
 pub const DEFAULT_BODY_PARITY: usize = 64;
 
 /// Version 1 tile header: magic (4), mode (1), payload length (4), SHA-256 (32).
@@ -121,6 +125,8 @@ const V3_HEADER_BYTES: usize = 42;
 const V3_HEADER_PARITY: usize = 32;
 const V3_HEADER_CODEWORD_BYTES: usize = V3_HEADER_BYTES + V3_HEADER_PARITY;
 const V3_HEADER_CELLS: usize = (V3_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BITS as usize);
+/// A version 3 body codeword in cells: 255 bytes at 6 bits per cell, which is exact.
+const V3_BLOCK_CELLS: usize = BLOCK_BYTES * 8 / DENSE_BITS as usize;
 
 const MODE_DENSE64: u8 = 0;
 /// Mode code of the retired DensePlus128 alphabet. It is reserved so that such a
@@ -331,9 +337,17 @@ fn body_blocks(mode: AlphabetMode, geometry: Geometry) -> Result<usize, String> 
     Ok((data_cells - V3_HEADER_CELLS) * bits / 8 / BLOCK_BYTES)
 }
 
+/// Data cells at the start of a version 3 tile that carry no symbol. The body is a
+/// whole number of codewords, so the cells left over after them are the unused ones.
+/// They come first, in the top rows, where the camera reads worst, and the body starts
+/// below them.
+fn v3_slack_cells(geometry: Geometry) -> usize {
+    (geometry.cells() - RESERVED_CELLS - V3_HEADER_CELLS) % V3_BLOCK_CELLS
+}
+
 /// Data cell where the version 3 header starts: the first data cell of the centre row,
 /// so the header sits mid-tile, where the camera blurs least. The body fills the data
-/// cells before the header and after it.
+/// cells after the unused cells (see `v3_slack_cells`), before the header and after it.
 fn header_start(geometry: Geometry) -> usize {
     data_cells(geometry)
         .take_while(|&cell| cell / geometry.cols < geometry.rows / 2)
@@ -389,6 +403,7 @@ pub fn encode_tile_with_parity(
     render(
         &rs::encode(&header, V3_HEADER_PARITY),
         header_start(geometry),
+        v3_slack_cells(geometry),
         &body,
         mode,
         geometry,
@@ -397,11 +412,13 @@ pub fn encode_tile_with_parity(
 }
 
 /// Draws a tile. The header codeword's cells go at data cell `header_at`, at Dense64;
-/// the body's cells fill the other data cells in order, at `mode`. Fiducials and their
-/// margins are drawn as they should be.
+/// the first `unused` data cells carry no symbol and are drawn as symbol 0; the body's
+/// cells fill the other data cells in order, at `mode`. Fiducials and their margins
+/// are drawn as they should be.
 fn render(
     header_codeword: &[u8],
     header_at: usize,
+    unused: usize,
     body: &[u8],
     mode: AlphabetMode,
     geometry: Geometry,
@@ -412,7 +429,9 @@ fn render(
     let data_count = data_cells(geometry).count();
     let symbols: Vec<u8> = (0..data_count)
         .map(|position| {
-            if (header_at..header_at + header.len()).contains(&position) {
+            if position < unused {
+                0
+            } else if (header_at..header_at + header.len()).contains(&position) {
                 header[position - header_at]
             } else {
                 body.next().unwrap_or(0)
@@ -575,7 +594,12 @@ fn decode_as(image: &RgbImage, geometry: Geometry, version: Version) -> Attempt 
             read_symbols(image, geometry, &templates, &cells, &peaks, threshold);
         let attempt = match version {
             Version::One => decode_version_1(&symbols, &margins),
-            Version::Three => decode_version_3(&symbols, &margins, header_start(geometry)),
+            Version::Three => decode_version_3(
+                &symbols,
+                &margins,
+                header_start(geometry),
+                v3_slack_cells(geometry),
+            ),
         };
         match attempt {
             Attempt::Read(payload) => return Attempt::Read(payload),
@@ -670,6 +694,7 @@ pub fn decode_tile_classified(
     check_image(image, geometry)?;
     let cells: Vec<usize> = data_cells(geometry).collect();
     let header_at = header_start(geometry);
+    let unused = v3_slack_cells(geometry);
     let header = header_at..header_at + V3_HEADER_CELLS;
     let mut symbols = vec![0u8; cells.len()];
     let mut margins = vec![0f64; cells.len()];
@@ -688,7 +713,7 @@ pub fn decode_tile_classified(
     // The body is still zero here. A version whose header decodes gives a result
     // other than NotThisVersion, and any other header gives NotThisVersion.
     let version = if !matches!(
-        decode_version_3(&symbols, &margins, header_at),
+        decode_version_3(&symbols, &margins, header_at, unused),
         Attempt::NotThisVersion
     ) {
         Version::Three
@@ -731,7 +756,7 @@ pub fn decode_tile_classified(
         &mut margins[header.end..],
     )?;
     let attempt = match version {
-        Version::Three => decode_version_3(&symbols, &margins, header_at),
+        Version::Three => decode_version_3(&symbols, &margins, header_at, unused),
         Version::One => decode_version_1(&symbols, &margins),
     };
     match attempt {
@@ -845,8 +870,9 @@ fn otsu_split(peaks: &[u32]) -> Option<u32> {
 }
 
 /// Decodes a version 3 tile from its data-cell symbols and margins. The header sits at
-/// data cell `header_at`; the body is every other data cell, in order.
-fn decode_version_3(symbols: &[u8], margins: &[f64], header_at: usize) -> Attempt {
+/// data cell `header_at`; the first `unused` data cells carry no symbol; the body is
+/// every other data cell, in order.
+fn decode_version_3(symbols: &[u8], margins: &[f64], header_at: usize, unused: usize) -> Attempt {
     let header_cells = header_at..header_at + V3_HEADER_CELLS;
     let header_bytes = symbols_to_bytes(&symbols[header_cells.clone()], DENSE_BITS);
     let header_certainty = byte_certainty(&margins[header_cells], DENSE_BITS, header_bytes.len());
@@ -883,13 +909,13 @@ fn decode_version_3(symbols: &[u8], margins: &[f64], header_at: usize) -> Attemp
     let length = u32::from_le_bytes([header[6], header[7], header[8], header[9]]) as usize;
     let digest = &header[10..V3_HEADER_BYTES];
 
-    // The body is every data cell outside the header, in order.
-    let body_symbols: Vec<u8> = symbols[..header_at]
+    // The body is every data cell outside the header and the unused cells, in order.
+    let body_symbols: Vec<u8> = symbols[unused..header_at]
         .iter()
         .chain(&symbols[header_at + V3_HEADER_CELLS..])
         .copied()
         .collect();
-    let body_margins: Vec<f64> = margins[..header_at]
+    let body_margins: Vec<f64> = margins[unused..header_at]
         .iter()
         .chain(&margins[header_at + V3_HEADER_CELLS..])
         .copied()
@@ -1078,6 +1104,9 @@ fn check_geometry(geometry: Geometry) -> Result<(), String> {
     }
     if header_start(geometry) + V3_HEADER_CELLS > data_count {
         return Err("a tile needs room for its header below its centre row".to_string());
+    }
+    if v3_slack_cells(geometry) > header_start(geometry) {
+        return Err("a tile needs room for its unused cells above its header".to_string());
     }
     Ok(())
 }
@@ -1560,6 +1589,7 @@ mod tests {
         render(
             &rs::encode(&header, HEADER_PARITY),
             0,
+            0,
             &body,
             mode,
             geometry,
@@ -1666,6 +1696,7 @@ mod tests {
         let image = render(
             &rs::encode(&header, V3_HEADER_PARITY),
             header_start(SMALL),
+            v3_slack_cells(SMALL),
             &body,
             AlphabetMode::Dense64,
             SMALL,
@@ -1724,6 +1755,7 @@ mod tests {
         let image = render(
             &rs::encode(&header, V3_HEADER_PARITY),
             header_start(SMALL),
+            v3_slack_cells(SMALL),
             &body,
             AlphabetMode::Dense64,
             SMALL,
@@ -1760,7 +1792,8 @@ mod tests {
     fn a_damaged_cell_is_repaired() {
         let data = payload(300);
         let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
-        damage_data_cell(&mut image, 20);
+        // Counted from the first body cell, past the unused cells.
+        damage_data_cell(&mut image, v3_slack_cells(SMALL) + 20);
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
     }
 
@@ -1768,7 +1801,8 @@ mod tests {
     fn a_run_of_bad_cells_is_spread_across_codewords() {
         let data = payload(800);
         let mut image = encode_tile_with_parity(&data, AlphabetMode::Dense64, SMALL, 32).unwrap();
-        for index in 100..140 {
+        let unused = v3_slack_cells(SMALL);
+        for index in unused + 100..unused + 140 {
             damage_data_cell(&mut image, index);
         }
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
@@ -1802,6 +1836,7 @@ mod tests {
         let image = render(
             &rs::encode(&header, HEADER_PARITY),
             0,
+            0,
             &body,
             AlphabetMode::Dense64,
             SMALL,
@@ -1819,10 +1854,29 @@ mod tests {
     }
 
     #[test]
+    fn the_unused_cells_are_in_the_top_rows_and_their_content_is_ignored() {
+        let unused = v3_slack_cells(SMALL);
+        assert!(unused > 0 && unused < V3_BLOCK_CELLS, "{unused}");
+        let last = data_cells(SMALL).nth(unused - 1).unwrap();
+        assert!(
+            last / SMALL.cols < SMALL.rows / 4,
+            "row {}",
+            last / SMALL.cols
+        );
+        let data = payload(300);
+        let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
+        for index in 0..unused {
+            damage_data_cell(&mut image, index);
+        }
+        assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    }
+
+    #[test]
     fn heavy_damage_fails_the_tile() {
         let data = payload(300);
         let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
-        for index in 20..220 {
+        let unused = v3_slack_cells(SMALL);
+        for index in unused + 20..unused + 220 {
             damage_data_cell(&mut image, index);
         }
         assert!(decode_tile(&image, SMALL).is_err());
