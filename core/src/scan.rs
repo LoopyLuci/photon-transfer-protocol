@@ -104,6 +104,36 @@ pub fn decode_photo_primary_with_budget(
     search(photo, geometry, None, started + budget.search).map(|data| (data, Reader::Deterministic))
 }
 
+/// As [`decode_photo_primary_with_budget`], and also the index in `STAGES` of the stage
+/// that read the photo. For measuring which stages read which photos.
+pub fn decode_photo_primary_staged(
+    photo: &RgbImage,
+    geometry: Geometry,
+    classifier: Option<&SymbolClassifier>,
+    budget: PhotoBudget,
+) -> Result<(Vec<u8>, Reader, usize), String> {
+    let started = Instant::now();
+    if let Some(classifier) = classifier {
+        let read = |patch: &[f32]| cell_reader::read_cell(classifier, patch);
+        let reader: &CellReader<'_> = &read;
+        if let Ok((data, stage)) =
+            search_staged(photo, geometry, Some(reader), started + budget.classifier)
+        {
+            return Ok((data, Reader::Classifier, stage_index(stage)));
+        }
+    }
+    search_staged(photo, geometry, None, started + budget.search)
+        .map(|(data, stage)| (data, Reader::Deterministic, stage_index(stage)))
+}
+
+/// Where `stage` sits in `STAGES`.
+fn stage_index(stage: Stage) -> usize {
+    STAGES
+        .iter()
+        .position(|candidate| *candidate == stage)
+        .expect("every stage tried is in STAGES")
+}
+
 /// Runs the stages in turn, reading each with `read` (or the deterministic reader
 /// when `read` is `None`), until one reads the tile or `deadline` passes.
 fn search(
@@ -112,15 +142,24 @@ fn search(
     read: Option<&CellReader<'_>>,
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
-    let light = assess_light(photo);
+    search_staged(photo, geometry, read, deadline).map(|(data, _)| data)
+}
+
+/// As [`search`], and also the stage that read the tile.
+fn search_staged(
+    photo: &RgbImage,
+    geometry: Geometry,
+    read: Option<&CellReader<'_>>,
+    deadline: Instant,
+) -> Result<(Vec<u8>, Stage), String> {
     let mut errors = Vec::new();
-    for stage in ordered_stages(light) {
+    for stage in ordered_stages() {
         if Instant::now() > deadline {
             errors.push("the time budget ran out before the tile was found".to_string());
             break;
         }
         match decode_stage(photo, geometry, stage, read) {
-            Ok(data) => return Ok(data),
+            Ok(data) => return Ok((data, stage)),
             Err(error) => errors.push(error),
         }
     }
@@ -200,7 +239,7 @@ pub fn explain(photo: &RgbImage, geometry: Geometry) -> String {
         0.5,
         true,
     ));
-    for (index, stage) in ordered_stages(light).iter().enumerate() {
+    for (index, stage) in ordered_stages().iter().enumerate() {
         let levelled = set_levels(photo, stage.levels);
         let fiducials = match find_fiducials(&levelled, stage.dark_scale, stage.erode) {
             Ok(found) => format!(
@@ -319,9 +358,8 @@ pub fn registered_attempts(
 ) -> Vec<Attempt> {
     let read = |patch: &[f32]| cell_reader::read_cell(classifier, patch);
     let reader: &CellReader<'_> = &read;
-    let light = assess_light(photo);
     let mut attempts = Vec::new();
-    for (stage_index, stage) in ordered_stages(light).into_iter().enumerate() {
+    for (stage_index, stage) in ordered_stages().into_iter().enumerate() {
         let levelled = set_levels(photo, stage.levels);
         let Ok(found) = find_fiducials(&levelled, stage.dark_scale, stage.erode) else {
             continue;
@@ -340,6 +378,28 @@ pub fn registered_attempts(
         }
     }
     attempts
+}
+
+/// The number of stages, for [`read_with_stage`].
+pub fn stage_count() -> usize {
+    STAGES.len()
+}
+
+/// For measuring: reads `photo` with the one stage at `index` in `STAGES`, in every
+/// orientation. It runs no other stage, so it shows which stages can read a photo at
+/// all, whatever order the decoder tries them in.
+pub fn read_with_stage(
+    photo: &RgbImage,
+    geometry: Geometry,
+    classifier: &SymbolClassifier,
+    index: usize,
+) -> Result<Vec<u8>, String> {
+    let stage = *STAGES
+        .get(index)
+        .ok_or_else(|| format!("no stage {index}"))?;
+    let read = |patch: &[f32]| cell_reader::read_cell(classifier, patch);
+    let reader: &CellReader<'_> = &read;
+    decode_stage(photo, geometry, stage, Some(reader))
 }
 
 /// A solid dark square in the photo: its top-left pixel and its side.
@@ -878,7 +938,7 @@ enum Levels {
 
 /// One set of choices for finding and sampling the tile. The decoder tries the
 /// stages in turn, until one reads the tile.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Stage {
     levels: Levels,
     /// Fraction of the photo's white below which a pixel counts as dark.
@@ -909,17 +969,8 @@ impl Sharpen {
     }
 }
 
-impl Stage {
-    /// True when this stage addresses the photo's measured condition.
-    fn suits(self, light: Light) -> bool {
-        (light.dim && self.levels == Levels::Lift)
-            || (light.glare && self.dark_scale >= 0.6)
-            || (light.blurred && self.sharpen != Sharpen::Off)
-    }
-}
-
-/// The photo's lighting and sharpness, measured before any stage runs. It only
-/// sets the order of the stages: every stage still runs when the earlier ones fail.
+/// The photo's lighting and sharpness, measured before any stage runs. It is for
+/// diagnosis (`explain`); the stage order does not depend on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Light {
     /// Paper white is well short of full scale, so the room is dim.
@@ -934,8 +985,9 @@ struct Light {
     edge: f64,
 }
 
-/// The stages, default first. Each one changes a single choice from the default
-/// or adds one, so a failure points at the choice that did not suit the photo.
+/// The stages. Each one changes a single choice from the default or adds one, so a
+/// failure points at the choice that did not suit the photo. `ORDER` sets the order
+/// they are tried in.
 const STAGES: [Stage; 11] = [
     Stage {
         levels: Levels::Stretch,
@@ -1005,12 +1057,18 @@ const STAGES: [Stage; 11] = [
     },
 ];
 
-/// The stages, with the ones that suit the photo's measured condition first.
-/// The sort is stable, so with nothing to suit the default order is kept.
-fn ordered_stages(light: Light) -> Vec<Stage> {
-    let mut stages = STAGES.to_vec();
-    stages.sort_by_key(|stage| !stage.suits(light));
-    stages
+/// The order the stages are tried in, as indices into `STAGES`. It is measured, not
+/// assumed: `photo_study stages` ran every stage on the 38 synthetic corpus photos and
+/// the 10 device frames, and this order follows the rule: the stages that read the most
+/// device frames first, then the most corpus photos, then the cheapest on the device
+/// frames, then `STAGES` order. On the device frames stage 1 reads 6 of 10 and stage 0
+/// reads 2 of them, both also read by stage 1; no other stage reads any. Every stage
+/// stays in the order, so a photo that no early stage reads still gets the rest.
+const ORDER: [usize; 11] = [1, 0, 8, 6, 2, 4, 3, 7, 5, 10, 9];
+
+/// The stages, in the order they are tried.
+fn ordered_stages() -> Vec<Stage> {
+    ORDER.iter().map(|&index| STAGES[index]).collect()
 }
 
 /// Measures the photo's white, clipped share and edge sharpness from a sample of
@@ -1620,6 +1678,36 @@ mod tests {
         println!(
             "frontal photo, mean of {RUNS}: deterministic {deterministic_ms:.1} ms, classifier-first {classifier_ms:.1} ms"
         );
+    }
+
+    /// Writes the stage-order corpus: each condition, two trials, as a photo with the
+    /// packet its tile carries and the condition's name. Set `PROTONP_STAGE_CORPUS` to
+    /// the folder to write into; run in release.
+    #[test]
+    #[ignore = "writes the stage corpus; set PROTONP_STAGE_CORPUS"]
+    fn write_stage_corpus() {
+        let Some(dir) = std::env::var_os("PROTONP_STAGE_CORPUS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("corpus folder");
+        for (index, condition) in conditions().iter().enumerate() {
+            for trial in 0..2 {
+                let data = payload_seeded(trial);
+                let photo = photograph_under(&tile(&data), condition, trial);
+                let name = format!("{index:02}-{trial}");
+                photo.save(dir.join(format!("{name}.png"))).expect("photo");
+                std::fs::write(dir.join(format!("{name}.packet")), &data).expect("packet");
+                std::fs::write(dir.join(format!("{name}.name")), condition.name).expect("name");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stage_order_tries_every_stage_once() {
+        let mut seen = ORDER.to_vec();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..STAGES.len()).collect::<Vec<usize>>());
     }
 
     #[test]
