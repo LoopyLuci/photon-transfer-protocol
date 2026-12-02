@@ -1,24 +1,29 @@
 //! Chromatic–Geometric–Glyph (CGG) tiles: a dense visual alphabet of coloured
 //! geometric shapes, and the tile format that carries bytes in it.
 //!
-//! Two wire-format versions can be read. Version 2 is written by `encode_tile`.
-//! Version 1 is still read, so tiles made before version 2 decode. The glyph
+//! Two wire-format versions can be read. Version 3 is written by `encode_tile`.
+//! Version 1 is still read, so tiles made before version 2 decode. Version 2 tiles
+//! are not read: none are known to be in use. The glyph
 //! outlines and colour values are part of the optical format: a tile rendered
 //! with one shape table or palette does not decode with another.
 //!
 //! A tile is a grid of cells read row by row. The four 2 × 2 corner blocks are
 //! solid black fiducials that carry no data, so a camera can locate the grid.
-//! The first cells carry the header at 6 bits per cell (Dense64). The rest carry
-//! the body at the density the header names, so a decoder needs no mode argument.
+//! The header is at 6 bits per cell (Dense64): in version 3 it is in the centre
+//! rows, in version 1 at the start. The rest carry the body at the density the
+//! header names, so a decoder needs no mode argument.
 //!
-//! Version 2 header, protected by a Reed–Solomon code with 16 check bytes:
-//!   magic `CGG` (3), version 2 (1), mode (1), body check bytes (1),
+//! Version 3 header, protected by a Reed–Solomon code with 32 check bytes:
+//!   magic `CGG` (3), version 3 (1), mode (1), body check bytes (1),
 //!   payload length (4, little endian), SHA-256 of the payload (32).
 //!
-//! Version 2 body: a whole number of 255-byte Reed–Solomon codewords, each with
+//! Version 3 body: a whole number of 255-byte Reed–Solomon codewords, each with
 //! the body check bytes the header names. The codewords are interleaved byte by
 //! byte, so a run of adjacent bad bytes falls across several codewords, each of
 //! which sees few errors. The SHA-256 in the header still checks the payload.
+//!
+//! The cells left over after the whole codewords carry no symbol. They come first, in
+//! the top rows, where the camera reads worst, and the body starts below them.
 //!
 //! Version 1 header: magic `CGG1` (4), mode (1), payload length (4), SHA-256 (32),
 //! with 16 check bytes. Its body uses 32 check bytes per codeword, in order, with
@@ -45,8 +50,8 @@ pub const PALETTE: [[u8; 3]; 4] = [
     [20, 20, 20],  // 3 black
 ];
 
-/// Shapes by index in version 2, as drawn in a cell that spans [-1, 1] on both
-/// axes. Version 2 replaced the star (index 2) with a diamond.
+/// Shapes by index in version 3, as drawn in a cell that spans [-1, 1] on both
+/// axes. Version 2 replaced the star (index 2) with a diamond, and version 3 keeps it.
 pub const SHAPES: [Shape; SHAPE_COUNT] = [
     Shape::Circle,
     Shape::Square,
@@ -96,9 +101,10 @@ const HEADER_PARITY: usize = 16;
 /// Largest Reed–Solomon codeword, in bytes. A tile body is a run of these.
 const BLOCK_BYTES: usize = 255;
 
-/// Body check bytes that version 2 tiles use unless the caller asks for more or
-/// fewer. PROVISIONAL: to be set from the measured symbol error rate on real
-/// tiles, which is not yet settled.
+/// Body check bytes that version 3 tiles use unless the caller asks for more or
+/// fewer. 64 is final: on the device frames the worst codeword had 16 wrong bytes,
+/// against a limit of 32, and the unused cells now sit in the worst rows (see
+/// `docs/dense64-design.md`).
 pub const DEFAULT_BODY_PARITY: usize = 64;
 
 /// Version 1 tile header: magic (4), mode (1), payload length (4), SHA-256 (32).
@@ -110,13 +116,17 @@ const V1_HEADER_CELLS: usize = (V1_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BIT
 /// Version 1 body check bytes per codeword.
 const V1_BODY_PARITY: usize = 32;
 
-/// Version 2 header: magic (3), version (1), mode (1), body check bytes (1),
-/// payload length (4), SHA-256 (32).
+/// Version 3 header: magic (3), version (1), mode (1), body check bytes (1),
+/// payload length (4), SHA-256 (32). It has 32 check bytes, so up to 16 of its
+/// bytes may be wrong. It sits in the centre rows, from data cell `header_start`.
 const MAGIC_PREFIX: [u8; 3] = *b"CGG";
-const VERSION_2: u8 = 2;
-const V2_HEADER_BYTES: usize = 42;
-const V2_HEADER_CODEWORD_BYTES: usize = V2_HEADER_BYTES + HEADER_PARITY;
-const V2_HEADER_CELLS: usize = (V2_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BITS as usize);
+const VERSION_3: u8 = 3;
+const V3_HEADER_BYTES: usize = 42;
+const V3_HEADER_PARITY: usize = 32;
+const V3_HEADER_CODEWORD_BYTES: usize = V3_HEADER_BYTES + V3_HEADER_PARITY;
+const V3_HEADER_CELLS: usize = (V3_HEADER_CODEWORD_BYTES * 8).div_ceil(DENSE_BITS as usize);
+/// A version 3 body codeword in cells: 255 bytes at 6 bits per cell, which is exact.
+const V3_BLOCK_CELLS: usize = BLOCK_BYTES * 8 / DENSE_BITS as usize;
 
 const MODE_DENSE64: u8 = 0;
 /// Mode code of the retired DensePlus128 alphabet. It is reserved so that such a
@@ -166,7 +176,7 @@ pub enum Shape {
     QuarterDisc,
     /// Measured in calibration and not used by any version: it confuses with circles.
     Pentagon,
-    /// The version 2 shape that replaces the star.
+    /// The shape that replaces the star from version 2 on.
     Diamond,
 }
 
@@ -282,7 +292,7 @@ impl Geometry {
 }
 
 /// Renders one symbol into the cell whose top-left pixel is (`x0`, `y0`), using
-/// the version 2 shapes. Only the glyph's ink is painted.
+/// the version 3 shapes. Only the glyph's ink is painted.
 pub fn draw_glyph(image: &mut RgbImage, x0: u32, y0: u32, symbol: u8, cell_px: u32) {
     draw_symbol(image, x0, y0, symbol, cell_px, &SHAPES);
 }
@@ -324,10 +334,27 @@ pub fn payload_capacity(mode: AlphabetMode, geometry: Geometry) -> Result<usize,
 fn body_blocks(mode: AlphabetMode, geometry: Geometry) -> Result<usize, String> {
     let bits = body_bits(mode)? as usize;
     let data_cells = geometry.cells() - RESERVED_CELLS;
-    Ok((data_cells - V2_HEADER_CELLS) * bits / 8 / BLOCK_BYTES)
+    Ok((data_cells - V3_HEADER_CELLS) * bits / 8 / BLOCK_BYTES)
 }
 
-/// Encodes `payload` as a version 2 tile image in `mode`, with the default body
+/// Data cells at the start of a version 3 tile that carry no symbol. The body is a
+/// whole number of codewords, so the cells left over after them are the unused ones.
+/// They come first, in the top rows, where the camera reads worst, and the body starts
+/// below them.
+fn v3_slack_cells(geometry: Geometry) -> usize {
+    (geometry.cells() - RESERVED_CELLS - V3_HEADER_CELLS) % V3_BLOCK_CELLS
+}
+
+/// Data cell where the version 3 header starts: the first data cell of the centre row,
+/// so the header sits mid-tile, where the camera blurs least. The body fills the data
+/// cells after the unused cells (see `v3_slack_cells`), before the header and after it.
+fn header_start(geometry: Geometry) -> usize {
+    data_cells(geometry)
+        .take_while(|&cell| cell / geometry.cols < geometry.rows / 2)
+        .count()
+}
+
+/// Encodes `payload` as a version 3 tile image in `mode`, with the default body
 /// check bytes.
 pub fn encode_tile(
     payload: &[u8],
@@ -337,7 +364,7 @@ pub fn encode_tile(
     encode_tile_with_parity(payload, mode, geometry, DEFAULT_BODY_PARITY)
 }
 
-/// Encodes `payload` as a version 2 tile image in `mode`, with `parity` check
+/// Encodes `payload` as a version 3 tile image in `mode`, with `parity` check
 /// bytes in each body codeword. More check bytes repair more damage and carry
 /// less payload. `parity` must be even and from 2 to 254.
 pub fn encode_tile_with_parity(
@@ -358,9 +385,9 @@ pub fn encode_tile_with_parity(
         ));
     }
 
-    let mut header = Vec::with_capacity(V2_HEADER_BYTES);
+    let mut header = Vec::with_capacity(V3_HEADER_BYTES);
     header.extend_from_slice(&MAGIC_PREFIX);
-    header.push(VERSION_2);
+    header.push(VERSION_3);
     header.push(mode_code(mode)?);
     header.push(parity as u8);
     header.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -374,7 +401,9 @@ pub fn encode_tile_with_parity(
         .collect();
     let body = interleave(&codewords);
     render(
-        &rs::encode(&header, HEADER_PARITY),
+        &rs::encode(&header, V3_HEADER_PARITY),
+        header_start(geometry),
+        v3_slack_cells(geometry),
         &body,
         mode,
         geometry,
@@ -382,17 +411,33 @@ pub fn encode_tile_with_parity(
     )
 }
 
-/// Draws a tile: the header codeword's cells first, at Dense64, then the body's
-/// cells at `mode`. Fiducials and their margins are drawn as they should be.
+/// Draws a tile. The header codeword's cells go at data cell `header_at`, at Dense64;
+/// the first `unused` data cells carry no symbol and are drawn as symbol 0; the body's
+/// cells fill the other data cells in order, at `mode`. Fiducials and their margins
+/// are drawn as they should be.
 fn render(
     header_codeword: &[u8],
+    header_at: usize,
+    unused: usize,
     body: &[u8],
     mode: AlphabetMode,
     geometry: Geometry,
     shapes: &[Shape],
 ) -> Result<RgbImage, String> {
-    let mut symbols = bytes_to_symbols(header_codeword, DENSE_BITS);
-    symbols.extend(bytes_to_symbols(body, body_bits(mode)?));
+    let header = bytes_to_symbols(header_codeword, DENSE_BITS);
+    let mut body = bytes_to_symbols(body, body_bits(mode)?).into_iter();
+    let data_count = data_cells(geometry).count();
+    let symbols: Vec<u8> = (0..data_count)
+        .map(|position| {
+            if position < unused {
+                0
+            } else if (header_at..header_at + header.len()).contains(&position) {
+                header[position - header_at]
+            } else {
+                body.next().unwrap_or(0)
+            }
+        })
+        .collect();
     let cell_px = geometry.cell_px;
     let mut image = RgbImage::from_pixel(
         geometry.cols as u32 * cell_px,
@@ -488,14 +533,14 @@ pub fn nearest_colour(ink: [f64; 3], centres: &[[f64; 3]]) -> (usize, f64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Version {
     One,
-    Two,
+    Three,
 }
 
 impl Version {
     fn shapes(self) -> &'static [Shape] {
         match self {
             Version::One => &SHAPES_V1,
-            Version::Two => &SHAPES,
+            Version::Three => &SHAPES,
         }
     }
 }
@@ -518,7 +563,7 @@ enum Attempt {
 pub fn decode_tile(image: &RgbImage, geometry: Geometry) -> Result<Vec<u8>, String> {
     check_geometry(geometry)?;
     check_image(image, geometry)?;
-    match decode_as(image, geometry, Version::Two) {
+    match decode_as(image, geometry, Version::Three) {
         Attempt::Read(payload) => Ok(payload),
         Attempt::Failed(error) => Err(error),
         Attempt::NotThisVersion => match decode_as(image, geometry, Version::One) {
@@ -549,7 +594,12 @@ fn decode_as(image: &RgbImage, geometry: Geometry, version: Version) -> Attempt 
             read_symbols(image, geometry, &templates, &cells, &peaks, threshold);
         let attempt = match version {
             Version::One => decode_version_1(&symbols, &margins),
-            Version::Two => decode_version_2(&symbols, &margins),
+            Version::Three => decode_version_3(
+                &symbols,
+                &margins,
+                header_start(geometry),
+                v3_slack_cells(geometry),
+            ),
         };
         match attempt {
             Attempt::Read(payload) => return Attempt::Read(payload),
@@ -584,7 +634,7 @@ fn read_symbols(
         .unzip()
 }
 
-/// The symbols and margins the deterministic reader reads from a version 2 tile,
+/// The symbols and margins the deterministic reader reads from a version 3 tile,
 /// one per data cell. On a clean tile these are the symbols the encoder wrote, so
 /// tests use them as the truth.
 #[cfg(test)]
@@ -592,7 +642,7 @@ pub(crate) fn read_symbols_deterministic(
     image: &RgbImage,
     geometry: Geometry,
 ) -> (Vec<u8>, Vec<f64>) {
-    let templates = shape_templates(geometry.cell_px, Version::Two.shapes());
+    let templates = shape_templates(geometry.cell_px, Version::Three.shapes());
     let cells: Vec<usize> = data_cells(geometry).collect();
     let peaks: Vec<u32> = cells
         .iter()
@@ -643,44 +693,70 @@ pub fn decode_tile_classified(
     check_geometry(geometry)?;
     check_image(image, geometry)?;
     let cells: Vec<usize> = data_cells(geometry).collect();
-    let header_cells = V1_HEADER_CELLS.max(V2_HEADER_CELLS);
+    let header_at = header_start(geometry);
+    let unused = v3_slack_cells(geometry);
+    let header = header_at..header_at + V3_HEADER_CELLS;
     let mut symbols = vec![0u8; cells.len()];
     let mut margins = vec![0f64; cells.len()];
+    // The version 3 header is read first. Its version decides which reader the body
+    // needs, so a tile of another version costs only this header and, if needed, the
+    // version 1 header.
     read_classified(
         image,
         geometry,
-        &cells[..header_cells],
+        &cells[header.clone()],
         read,
-        &mut symbols[..header_cells],
-        &mut margins[..header_cells],
+        &mut symbols[header.clone()],
+        &mut margins[header.clone()],
     )?;
 
     // The body is still zero here. A version whose header decodes gives a result
     // other than NotThisVersion, and any other header gives NotThisVersion.
     let version = if !matches!(
-        decode_version_2(&symbols, &margins),
+        decode_version_3(&symbols, &margins, header_at, unused),
         Attempt::NotThisVersion
     ) {
-        Version::Two
-    } else if !matches!(
-        decode_version_1(&symbols, &margins),
-        Attempt::NotThisVersion
-    ) {
-        Version::One
+        Version::Three
     } else {
-        return Err("not a CGG tile".to_string());
+        let v1_header = 0..V1_HEADER_CELLS;
+        read_classified(
+            image,
+            geometry,
+            &cells[v1_header.clone()],
+            read,
+            &mut symbols[v1_header.clone()],
+            &mut margins[v1_header.clone()],
+        )?;
+        if matches!(
+            decode_version_1(&symbols, &margins),
+            Attempt::NotThisVersion
+        ) {
+            return Err("not a CGG tile".to_string());
+        }
+        Version::One
     };
 
+    // Every data cell not read yet: those before the version 3 header and those after
+    // it. The version 1 header cells, if they were read above, are read again to the
+    // same symbols.
     read_classified_parallel(
         image,
         geometry,
-        &cells[header_cells..],
+        &cells[..header.start],
         read,
-        &mut symbols[header_cells..],
-        &mut margins[header_cells..],
+        &mut symbols[..header.start],
+        &mut margins[..header.start],
+    )?;
+    read_classified_parallel(
+        image,
+        geometry,
+        &cells[header.end..],
+        read,
+        &mut symbols[header.end..],
+        &mut margins[header.end..],
     )?;
     let attempt = match version {
-        Version::Two => decode_version_2(&symbols, &margins),
+        Version::Three => decode_version_3(&symbols, &margins, header_at, unused),
         Version::One => decode_version_1(&symbols, &margins),
     };
     match attempt {
@@ -793,15 +869,17 @@ fn otsu_split(peaks: &[u32]) -> Option<u32> {
     })
 }
 
-/// Decodes a version 2 tile from its symbols and their margins.
-fn decode_version_2(symbols: &[u8], margins: &[f64]) -> Attempt {
-    let header_bytes = symbols_to_bytes(&symbols[..V2_HEADER_CELLS], DENSE_BITS);
-    let header_certainty =
-        byte_certainty(&margins[..V2_HEADER_CELLS], DENSE_BITS, header_bytes.len());
+/// Decodes a version 3 tile from its data-cell symbols and margins. The header sits at
+/// data cell `header_at`; the first `unused` data cells carry no symbol; the body is
+/// every other data cell, in order.
+fn decode_version_3(symbols: &[u8], margins: &[f64], header_at: usize, unused: usize) -> Attempt {
+    let header_cells = header_at..header_at + V3_HEADER_CELLS;
+    let header_bytes = symbols_to_bytes(&symbols[header_cells.clone()], DENSE_BITS);
+    let header_certainty = byte_certainty(&margins[header_cells], DENSE_BITS, header_bytes.len());
     let Ok(header) = decode_block(
-        &header_bytes[..V2_HEADER_CODEWORD_BYTES],
-        HEADER_PARITY,
-        &header_certainty[..V2_HEADER_CODEWORD_BYTES],
+        &header_bytes[..V3_HEADER_CODEWORD_BYTES],
+        V3_HEADER_PARITY,
+        &header_certainty[..V3_HEADER_CODEWORD_BYTES],
     ) else {
         return Attempt::NotThisVersion;
     };
@@ -809,12 +887,12 @@ fn decode_version_2(symbols: &[u8], margins: &[f64]) -> Attempt {
         return Attempt::NotThisVersion;
     }
     match header[3] {
-        VERSION_2 => {}
+        VERSION_3 => {}
         // A version 1 tile starts `CGG1`, so its header is not this version's.
         b'1' => return Attempt::NotThisVersion,
         other => {
             return Attempt::Failed(format!(
-                "tile is CGG version {other}; this reader reads versions 1 and 2"
+                "tile is CGG version {other}; this reader reads versions 1 and 3"
             ))
         }
     }
@@ -829,10 +907,21 @@ fn decode_version_2(symbols: &[u8], margins: &[f64]) -> Attempt {
         ));
     }
     let length = u32::from_le_bytes([header[6], header[7], header[8], header[9]]) as usize;
-    let digest = &header[10..V2_HEADER_BYTES];
+    let digest = &header[10..V3_HEADER_BYTES];
 
-    let body = symbols_to_bytes(&symbols[V2_HEADER_CELLS..], bits);
-    let body_certainty = byte_certainty(&margins[V2_HEADER_CELLS..], bits, body.len());
+    // The body is every data cell outside the header and the unused cells, in order.
+    let body_symbols: Vec<u8> = symbols[unused..header_at]
+        .iter()
+        .chain(&symbols[header_at + V3_HEADER_CELLS..])
+        .copied()
+        .collect();
+    let body_margins: Vec<f64> = margins[unused..header_at]
+        .iter()
+        .chain(&margins[header_at + V3_HEADER_CELLS..])
+        .copied()
+        .collect();
+    let body = symbols_to_bytes(&body_symbols, bits);
+    let body_certainty = byte_certainty(&body_margins, bits, body.len());
     let codewords = body.len() / BLOCK_BYTES;
     if codewords == 0 {
         return Attempt::Failed("tile body holds no codeword".to_string());
@@ -1007,10 +1096,17 @@ fn check_geometry(geometry: Geometry) -> Result<(), String> {
             "a tile needs room for its four corner fiducials and their margins".to_string(),
         );
     }
-    if geometry.cells() - RESERVED_CELLS <= V2_HEADER_CELLS {
+    let data_count = geometry.cells() - RESERVED_CELLS;
+    if data_count <= V3_HEADER_CELLS {
         return Err(format!(
-            "a tile needs more than {V2_HEADER_CELLS} data cells for its header"
+            "a tile needs more than {V3_HEADER_CELLS} data cells for its header"
         ));
+    }
+    if header_start(geometry) + V3_HEADER_CELLS > data_count {
+        return Err("a tile needs room for its header below its centre row".to_string());
+    }
+    if v3_slack_cells(geometry) > header_start(geometry) {
+        return Err("a tile needs room for its unused cells above its header".to_string());
     }
     Ok(())
 }
@@ -1492,6 +1588,8 @@ mod tests {
             .collect();
         render(
             &rs::encode(&header, HEADER_PARITY),
+            0,
+            0,
             &body,
             mode,
             geometry,
@@ -1589,14 +1687,16 @@ mod tests {
     fn a_tile_in_the_retired_dense_plus_mode_is_refused() {
         let mut header = Vec::new();
         header.extend_from_slice(&MAGIC_PREFIX);
-        header.push(VERSION_2);
+        header.push(VERSION_3);
         header.push(MODE_RETIRED_DENSE_PLUS_128);
         header.push(32);
         header.extend_from_slice(&0u32.to_le_bytes());
         header.extend_from_slice(&hash::sha256(&[]));
         let body = interleave(&vec![rs::encode(&[0u8; 223], 32); 4]);
         let image = render(
-            &rs::encode(&header, HEADER_PARITY),
+            &rs::encode(&header, V3_HEADER_PARITY),
+            header_start(SMALL),
+            v3_slack_cells(SMALL),
             &body,
             AlphabetMode::Dense64,
             SMALL,
@@ -1608,7 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn version_2_round_trips_at_several_check_byte_counts() {
+    fn version_3_round_trips_at_several_check_byte_counts() {
         for parity in [2usize, 32, 96, 200, 254] {
             for mode in MODES {
                 let capacity = body_blocks(mode, SMALL).unwrap() * (BLOCK_BYTES - parity);
@@ -1646,14 +1746,16 @@ mod tests {
     fn a_tile_of_an_unknown_version_is_refused() {
         let mut header = Vec::new();
         header.extend_from_slice(&MAGIC_PREFIX);
-        header.push(3);
+        header.push(4);
         header.push(MODE_DENSE64);
         header.push(32);
         header.extend_from_slice(&0u32.to_le_bytes());
         header.extend_from_slice(&hash::sha256(&[]));
         let body = interleave(&vec![rs::encode(&[0u8; 223], 32); 4]);
         let image = render(
-            &rs::encode(&header, HEADER_PARITY),
+            &rs::encode(&header, V3_HEADER_PARITY),
+            header_start(SMALL),
+            v3_slack_cells(SMALL),
             &body,
             AlphabetMode::Dense64,
             SMALL,
@@ -1661,7 +1763,7 @@ mod tests {
         )
         .unwrap();
         let error = decode_tile(&image, SMALL).unwrap_err();
-        assert!(error.contains("version 3"), "{error}");
+        assert!(error.contains("version 4"), "{error}");
     }
 
     #[test]
@@ -1690,7 +1792,8 @@ mod tests {
     fn a_damaged_cell_is_repaired() {
         let data = payload(300);
         let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
-        damage_data_cell(&mut image, V2_HEADER_CELLS + 20);
+        // Counted from the first body cell, past the unused cells.
+        damage_data_cell(&mut image, v3_slack_cells(SMALL) + 20);
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
     }
 
@@ -1698,7 +1801,71 @@ mod tests {
     fn a_run_of_bad_cells_is_spread_across_codewords() {
         let data = payload(800);
         let mut image = encode_tile_with_parity(&data, AlphabetMode::Dense64, SMALL, 32).unwrap();
-        for index in V2_HEADER_CELLS + 100..V2_HEADER_CELLS + 140 {
+        let unused = v3_slack_cells(SMALL);
+        for index in unused + 100..unused + 140 {
+            damage_data_cell(&mut image, index);
+        }
+        assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    }
+
+    #[test]
+    fn a_run_of_bad_header_cells_is_repaired() {
+        // Fourteen cells are 84 bits, which spans at most 13 of the header's bytes.
+        // The header's 32 check bytes repair up to 16.
+        let data = payload(300);
+        let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
+        let start = header_start(SMALL);
+        for index in start + 10..start + 24 {
+            damage_data_cell(&mut image, index);
+        }
+        assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
+    }
+
+    #[test]
+    fn a_version_2_tile_is_refused() {
+        // A version 2 header as the previous layout wrote it: at the start of the tile,
+        // with 16 check bytes.
+        let mut header = Vec::new();
+        header.extend_from_slice(&MAGIC_PREFIX);
+        header.push(2);
+        header.push(MODE_DENSE64);
+        header.push(32);
+        header.extend_from_slice(&0u32.to_le_bytes());
+        header.extend_from_slice(&hash::sha256(&[]));
+        let body = interleave(&vec![rs::encode(&[0u8; 223], 32); 4]);
+        let image = render(
+            &rs::encode(&header, HEADER_PARITY),
+            0,
+            0,
+            &body,
+            AlphabetMode::Dense64,
+            SMALL,
+            &SHAPES,
+        )
+        .unwrap();
+        assert!(decode_tile(&image, SMALL).is_err());
+    }
+
+    #[test]
+    fn the_header_starts_in_the_centre_row() {
+        let first = data_cells(SMALL).nth(header_start(SMALL)).unwrap();
+        assert_eq!(first / SMALL.cols, SMALL.rows / 2);
+        assert_eq!(first % SMALL.cols, 0);
+    }
+
+    #[test]
+    fn the_unused_cells_are_in_the_top_rows_and_their_content_is_ignored() {
+        let unused = v3_slack_cells(SMALL);
+        assert!(unused > 0 && unused < V3_BLOCK_CELLS, "{unused}");
+        let last = data_cells(SMALL).nth(unused - 1).unwrap();
+        assert!(
+            last / SMALL.cols < SMALL.rows / 4,
+            "row {}",
+            last / SMALL.cols
+        );
+        let data = payload(300);
+        let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
+        for index in 0..unused {
             damage_data_cell(&mut image, index);
         }
         assert_eq!(decode_tile(&image, SMALL).unwrap(), data);
@@ -1708,7 +1875,8 @@ mod tests {
     fn heavy_damage_fails_the_tile() {
         let data = payload(300);
         let mut image = encode_tile(&data, AlphabetMode::Dense64, SMALL).unwrap();
-        for index in 20..220 {
+        let unused = v3_slack_cells(SMALL);
+        for index in unused + 20..unused + 220 {
             damage_data_cell(&mut image, index);
         }
         assert!(decode_tile(&image, SMALL).is_err());
